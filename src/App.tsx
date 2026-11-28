@@ -4,6 +4,7 @@ import { AccuracyPanel } from './components/AccuracyPanel';
 import { AssetTabs } from './components/AssetTabs';
 import { CountdownTimer } from './components/CountdownTimer';
 import { Header } from './components/Header';
+import { OpportunityRadar } from './components/OpportunityRadar';
 import { SignalCard } from './components/SignalCard';
 import { SignalHistoryTable } from './components/SignalHistoryTable';
 import { TradingViewChart } from './components/TradingViewChart';
@@ -1231,6 +1232,17 @@ export default function App() {
             </button>
           </div>
         </div>
+
+        {/* v2.7.0 — رادار فرصت‌های فعال: پاسخ «چرا فقط WAIT؟» — فرصت‌های CALL/PUT کل بازار اینجا دیده می‌شوند */}
+        <OpportunityRadar
+          predictions={predictions}
+          selectedAssetId={selectedAssetId}
+          scanningAll={scanningAll}
+          onSelectAsset={(id) => {
+            unlockAudioContext();
+            setSelectedAssetId(id);
+          }}
+        />
 
         {/* Main Split Workspace — نسبت طلایی ۶۱٫۸/۳۸٫۲ (v2.5.0): Right Chart (first in RTL), Left Timer + Signal Card */}
         <div className="grid grid-cols-1 gap-[13px] lg:grid-cols-[61.8fr_38.2fr] lg:items-stretch">

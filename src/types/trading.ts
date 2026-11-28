@@ -39,7 +39,28 @@ export type AssetId =
   | 'XTZUSDT'
   | 'VETUSDT'
   | 'PAXGUSDT'
-  | 'EURUSD';
+  | 'EURUSD'
+  // v2.7.0 — ۲۰ ارز دیجیتال اضاف (مجموع ۵۸ جفت‌ارز کریپتو + طلا + یورو/دلار) — درخواست کاربر برای افزایش شانس یافتن سیگنال
+  | 'TIAUSDT'
+  | 'JUPUSDT'
+  | 'PYTHUSDT'
+  | 'STXUSDT'
+  | 'IMXUSDT'
+  | 'FETUSDT'
+  | 'WLDUSDT'
+  | 'ENAUSDT'
+  | 'LDOUSDT'
+  | 'TAOUSDT'
+  | 'RUNEUSDT'
+  | 'EGLDUSDT'
+  | 'FLOWUSDT'
+  | 'ALGOUSDT'
+  | 'GRTUSDT'
+  | 'CRVUSDT'
+  | 'CHZUSDT'
+  | 'FLOKIUSDT'
+  | 'CAKEUSDT'
+  | 'STRKUSDT';
 
 export interface AssetConfig {
   id: AssetId;
@@ -118,6 +139,26 @@ export interface QuantPrediction {
   source: MarketDataSource;
   evaluatedAt: number;
   isOfficialTrigger: boolean;
+  /** v2.7.0 — شفافیت WAIT: شکاف واقعی تا صدور سیگنال، برای رادار فرصت‌ها و کارت سیگنال */
+  thresholdInfo?: ThresholdInfo;
+}
+
+/** v2.7.0 — تفکیک عامل‌های WAIT (شم شفاف به‌جای WAIT مبهم) */
+export interface ThresholdInfo {
+  /** جهت پیشنهادی قبل از آستانه‌گذاری نهایی */
+  proposedDirection: SignalDirection;
+  /** اگر یک از بلوک‌های سخت فعال بود */
+  hardBlocked: boolean;
+  confidence: number;
+  minConfRequired: number;
+  /** آستانهٔ مؤثر بعد از سربار نوسان (سقف ۸۶) */
+  effectiveThreshold: number;
+  alignedLayers: number;
+  minLayersRequired: number;
+  scoreDiff: number;
+  minEdgeRequired: number;
+  /** v2.7.0 — نوع بلوک سخت فعال (برای رادار و تشخیص داده‌محور) */
+  hardBlockKind?: string;
 }
 
 export type SignalStatus = 'PENDING' | 'WIN' | 'LOSS' | 'TIE';

@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker — پورت API سرور (server.ts) برای Workers + Assets — v2.6.0
+ * Cloudflare Worker — پورت API سرور (server.ts) برای Workers + Assets — v2.7.0
  *
  * مسیرها:
  *   GET  /api/health                       سلامت + نسخه (+ Turso available)
@@ -68,6 +68,27 @@ const BINANCE_SYMBOLS: Record<string, string> = {
   VETUSDT: 'VETUSDT',
   PAXGUSDT: 'PAXGUSDT',
   EURUSD: 'EURUSDT',
+  // v2.7.0 — ۲۰ ارز دیجیتال اضاف (مجموع ۶۰ دارایی)
+  TIAUSDT: 'TIAUSDT',
+  JUPUSDT: 'JUPUSDT',
+  PYTHUSDT: 'PYTHUSDT',
+  STXUSDT: 'STXUSDT',
+  IMXUSDT: 'IMXUSDT',
+  FETUSDT: 'FETUSDT',
+  WLDUSDT: 'WLDUSDT',
+  ENAUSDT: 'ENAUSDT',
+  LDOUSDT: 'LDOUSDT',
+  TAOUSDT: 'TAOUSDT',
+  RUNEUSDT: 'RUNEUSDT',
+  EGLDUSDT: 'EGLDUSDT',
+  FLOWUSDT: 'FLOWUSDT',
+  ALGOUSDT: 'ALGOUSDT',
+  GRTUSDT: 'GRTUSDT',
+  CRVUSDT: 'CRVUSDT',
+  CHZUSDT: 'CHZUSDT',
+  FLOKIUSDT: 'FLOKIUSDT',
+  CAKEUSDT: 'CAKEUSDT',
+  STRKUSDT: 'STRKUSDT',
 };
 
 /** نگاشت tf به پارامترهای هر منبع */
@@ -491,7 +512,7 @@ async function fetchNewsCalendar(env: Env, ctx?: ExecutionContext): Promise<News
   for (const url of NEWS_SOURCES) {
     try {
       const res = await fetch(url, {
-        headers: { Accept: 'application/json', 'User-Agent': 'QuantOracle/2.6.0' },
+        headers: { Accept: 'application/json', 'User-Agent': 'QuantOracle/2.7.0' },
         signal: AbortSignal.timeout(6000),
       });
       newsDiag.push(`${new URL(url).host}:${res.status}`);
@@ -792,7 +813,7 @@ const worker: Handler = {
       return json({
         ok: true,
         service: 'quant-oracle',
-        version: '2.6.0',
+        version: '2.7.0',
         db: db.available,
         gates: [
           'circuit-breaker', 'news-blocker', 'news-impact', 'btc-shock', 'mtf-ema50-200',

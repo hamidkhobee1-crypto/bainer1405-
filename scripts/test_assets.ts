@@ -1,8 +1,8 @@
 /**
- * تست جامعیت دارایی‌های v2.4.0 — اجرا: npx tsx scripts/test_assets.ts
- * ادعا: ۲۰ ارز دیجیتال جدید (درخواست «تعداد ارزها را ۲۰ دیگر اضافه کن از رمز ارزها»)
+ * تست جامعیت دارایی‌ها — v2.7.0 — اجرا: npx tsx scripts/test_assets.ts
+ * ادعا: ۲۰ ارز دیجیتال جدید (v2.4.0) + ۲۰ ارز دیجیتال جدیدتر (v2.7.0، درخواست «تعداد ارزها باز بیشتر کن»)
  * همهٔ جفت‌های جدید باید: یکتا باشند، فیلدهای کامل داشته باشند، و به‌صورت تک‌تک
- * از کل خط لولهٔ موتور (۱۳ گیت) بدون خطا عبور کنند.
+ * از کل خط لولهٔ موتور بدون خطا عبور کنند.
  */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -25,8 +25,16 @@ const NEW_20 = [
   'GALAUSDT', 'SANDUSDT', 'MANAUSDT', 'XTZUSDT', 'VETUSDT',
 ] as const;
 
+// v2.7.0 — موج دوم: ۲۰ ارز نقدشوندهٔ جدید
+const EXTRA_20 = [
+  'TIAUSDT', 'JUPUSDT', 'PYTHUSDT', 'STXUSDT', 'IMXUSDT',
+  'FETUSDT', 'WLDUSDT', 'ENAUSDT', 'LDOUSDT', 'TAOUSDT',
+  'RUNEUSDT', 'EGLDUSDT', 'FLOWUSDT', 'ALGOUSDT', 'GRTUSDT',
+  'CRVUSDT', 'CHZUSDT', 'FLOKIUSDT', 'CAKEUSDT', 'STRKUSDT',
+] as const;
+
 // ---- ۱) تعداد و یکتایی ----
-check('تعداد کل دارایی‌ها = ۴۰ (۳۸ کریپتو + طلا + یورو/دلار)', ASSETS.length, 40);
+check('تعداد کل دارایی‌ها = ۶۰ (۵۸ کریپتو + طلا + یورو/دلار)', ASSETS.length, 60);
 const ids = ASSETS.map((a) => a.id);
 check('شناسه‌ها یکتا هستند', new Set(ids).size === ids.length, true);
 check('هر دارایی در ASSET_MAP موجود است', ASSETS.every((a) => ASSET_MAP[a.id] === a), true);
@@ -44,32 +52,34 @@ const requiredOk = ASSETS.every(
     a.basePrice > 0 &&
     a.volatility > 0 && a.volatility < 0.02
 );
-check('فیلدهای الزامی همهٔ ۴۰ دارایی کامل و معتبر', requiredOk, true);
+check('فیلدهای الزامی همهٔ ۶۰ دارایی کامل و معتبر', requiredOk, true);
 
-// ---- ۳) بیست ارز جدید ----
+// ---- ۳) موج اول و دوم ارزهای جدید ----
 const missing = NEW_20.filter((id) => !ASSET_MAP[id]);
-check('هر ۲۰ ارز جدید در فهرست حاضرند', missing.length, 0);
-check('تعداد ارزهای کریپتو = ۳۸ (بدون طلا PAXG)', ASSETS.filter((a) => a.id.endsWith('USDT') && a.id !== 'PAXGUSDT').length, 38);
+check('هر ۲۰ ارز موج اول در فهرست حاضرند', missing.length, 0);
+const missingExtra = EXTRA_20.filter((id) => !ASSET_MAP[id]);
+check('هر ۲۰ ارز موج دوم (v2.7.0) در فهرست حاضرند', missingExtra.length, 0);
+check('تعداد ارزهای کریپتو = ۵۸ (بدون طلا PAXG)', ASSETS.filter((a) => a.id.endsWith('USDT') && a.id !== 'PAXGUSDT').length, 58);
 
-const labelOk = NEW_20.every((id) => {
+const labelOk = [...NEW_20, ...EXTRA_20].every((id) => {
   const a = ASSET_MAP[id];
   return a.label === `${id.replace('USDT', '')}/USDT`;
 });
 check('label جفت‌های جدید با قالب <BASE>/USDT سازگار', labelOk, true);
 
-const tvOk = NEW_20.every((id) => ASSET_MAP[id].tvSymbol === `BINANCE:${id}`);
+const tvOk = [...NEW_20, ...EXTRA_20].every((id) => ASSET_MAP[id].tvSymbol === `BINANCE:${id}`);
 check('tvSymbol جفت‌های جدید = BINANCE:<ID>', tvOk, true);
 
 const workerText = readFileSync(join(process.cwd(), 'deploy', 'worker.ts'), 'utf8');
-const workerMissing = NEW_20.filter((id) => !workerText.includes(`${id}: '${id}'`));
-check('proxy سرور (BINANCE_SYMBOLS) هر ۲۰ نماد جدید را مسیریابی می‌کند', workerMissing.length, 0);
+const workerMissing = [...NEW_20, ...EXTRA_20].filter((id) => !workerText.includes(`${id}: '${id}'`));
+check('proxy سرور (BINANCE_SYMBOLS) هر ۴۰ نماد جدید را مسیریابی می‌کند', workerMissing.length, 0);
 
 // ---- ۴) اسموک موتور: هر ارز جدید تک‌تک از ۱۳ گیت عبور می‌کند ----
 // کندل‌های ساختگی قطعی با همان سازوکار فال‌بک واقعی برنامه (شکل واقعی بازار)
 const directions = new Set(['CALL', 'PUT', 'WAIT']);
 let smokeOk = 0;
 let smokeFailIdx = 0;
-NEW_20.forEach((id, i) => {
+EXTRA_20.forEach((id, i) => {
   const asset = ASSET_MAP[id];
   try {
     const candles = generateSyntheticCandles(asset, 220);
@@ -88,8 +98,33 @@ NEW_20.forEach((id, i) => {
     smokeFailIdx = i + 1;
   }
 });
-check('اسموک موتور ۱۳ گیت روی ۲۰ ارز جدید (بدون استثنا، خروجی معتبر)', `${smokeOk}/20`, '20/20');
+check('اسموک موتور ۱۶ گیت روی ۲۰ ارز موج دوم (بدون استثنا، خروجی معتبر)', `${smokeOk}/20`, '20/20');
 check('هیچ شاخص اسموک ناموفق', smokeFailIdx, 0);
+
+// ---- ۵) thresholdInfo — شفافیت WAIT (v2.7.0) ----
+const probeAsset = ASSET_MAP['BTCUSDT'];
+const probeOut = runDecision(
+  probeAsset,
+  { candles5m: generateSyntheticCandles(probeAsset, 220), nowMs: 1_700_000_000_000 + 86_400_000 },
+  true
+);
+check(
+  'thresholdInfo روی خروجی موتور حاضر است',
+  probeOut.thresholdInfo !== undefined,
+  true
+);
+check(
+  'thresholdInfo.confidence = اطمینان خام موتور در بازهٔ [۵۰, ۸۶]',
+  typeof probeOut.thresholdInfo?.confidence === 'number' &&
+    probeOut.thresholdInfo!.confidence >= 50 &&
+    probeOut.thresholdInfo!.confidence <= 86,
+  true
+);
+check(
+  'آستانهٔ مؤثر در بازهٔ معتبر [۶۰, ۸۶]',
+  (probeOut.thresholdInfo?.effectiveThreshold ?? 0) >= 60 && (probeOut.thresholdInfo?.effectiveThreshold ?? 0) <= 86,
+  true
+);
 
 // نمونهٔ خروجی برای شواهد
 const sample = ASSET_MAP['PEPEUSDT'];

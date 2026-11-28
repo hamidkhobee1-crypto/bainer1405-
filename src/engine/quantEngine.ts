@@ -1942,34 +1942,44 @@ export function runQuantEngine(
     volatilityBlocked || thresholdResult.blockedByHighVolatility;
 
   let gateSummary = 'شرط هم‌گرایی کامل برقرار نیست — حفظ سرمایه (WAIT)';
+  let hardBlockKind: string | undefined;
   if (volatilityBlocked) {
     gateSummary = 'مسدودشده توسط دروازه نوسان پیشرفته ATR / StdDev';
+    hardBlockKind = 'volatility';
   } else if (thresholdResult.blockedByHighVolatility) {
     gateSummary = `تغییر خودکار به WAIT توسط Confidence Thresholding (نوسان شدید خبری · اطمینان ${confidence}٪ نادیده گرفته شد)`;
   } else if (bbwAnomalyBlocked) {
     gateSummary = `مسدودشده توسط لایه تشخیص ناهنجاری BBW (${bbwAnomaly.bbwRatio.toFixed(2)}× میانگین)`;
+    hardBlockKind = 'bbw-anomaly';
   } else if (rsiOutOfRangeBlocked) {
     gateSummary = rsiOverboughtBlocked
       ? `مسدودشده توسط فیلتر RSI(14): اشباع خرید (${Math.round(rsi14)} > ۷۰)`
       : `مسدودشده توسط فیلتر RSI(14): اشباع فروش (${Math.round(rsi14)} < ۳۰)`;
+    hardBlockKind = 'rsi-extreme';
   } else if (srMeanRevBlocked) {
     gateSummary =
       candidateDir === 'CALL'
         ? 'فیلتر بازگشت Mean Reversion: برخورد قیمت با مقاومت کلیدی'
         : 'فیلتر بازگشت Mean Reversion: برخورد قیمت با حمایت کلیدی';
+    hardBlockKind = 'sr-meanrev';
   } else if (obOsChasingBlocked) {
     gateSummary =
       candidateDir === 'CALL'
         ? 'فیلتر اشباع خرید و پروفیل حجم (ریسک بازگشت در سقف VAH / Fisher OB)'
         : 'فیلتر اشباع فروش و پروفیل حجم (ریسک بازگشت در کف VAL / Fisher OS)';
+    hardBlockKind = 'ob-os-chase';
   } else if (unconfirmedObOsReversalBlocked) {
     gateSummary = 'سیگنال بازگشتی اشباع خرید/فروش بدون تایید چرخش Fisher — فیلتر شد';
+    hardBlockKind = 'ob-os-unconfirmed';
   } else if (flatMagnetBlocked) {
     gateSummary = 'جلوگیری از ورود کاذب در قیمت فلت / چسبندگی به EMA 200';
+    hardBlockKind = 'flat-magnet';
   } else if (exhaustionBlocked) {
     gateSummary = 'فیلتر اشباع روند (حرکت متوالی بیش از حد — ریسک برگشت میانه کندل)';
+    hardBlockKind = 'exhaustion';
   } else if (liveChasingBlocked) {
     gateSummary = 'جهش بیش از حد قیمت در کندل جاری — جلوگیری از ورود دیرهنگام';
+    hardBlockKind = 'live-chase';
   } else if (fastMomentumMismatch) {
     gateSummary = 'واگرایی مومنتوم کوتاه‌مدت EMA9 با جهت روند — انتظار برای تایید';
   } else if (!counterTrendConfirmed && scoreDiff >= 12) {
@@ -2019,6 +2029,19 @@ export function runQuantEngine(
     source,
     evaluatedAt: Date.now(),
     isOfficialTrigger,
+    // v2.7.0 — شفافیت WAIT: عامل‌های عددی تصمیم برای رادار فرصت‌ها و «چرا WAIT»
+    thresholdInfo: {
+      proposedDirection,
+      hardBlocked: anyHardBlock,
+      confidence,
+      minConfRequired,
+      effectiveThreshold: thresholdResult.effectiveThreshold,
+      alignedLayers,
+      minLayersRequired,
+      scoreDiff,
+      minEdgeRequired,
+      hardBlockKind,
+    },
   };
 }
 

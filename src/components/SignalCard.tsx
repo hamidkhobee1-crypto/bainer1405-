@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { AssetConfig, Candle, MarketDataSource, SignalPeriod } from '../types/trading';
 import { faDigits, faPrice } from '../utils/fa';
+import { describeWaitFactor } from '../utils/waitReason';
 import type { DecisionOutcome } from '../engine/gatekeeper';
 import type { BacktestResult } from '../engine/gatekeeper';
 import { brokerDeviationTooWide, isPriceInZone } from '../engine/filters';
@@ -213,21 +214,94 @@ export function SignalCard({
           )}
         </div>
 
-        {/* Confidence Gauge */}
+        {/* Confidence Gauge — v2.7.0: آستانهٔ مؤثر پویا (سشن + سربار نوسان) نه عدد ثابت ۶۸ */}
         <div className="mt-3.5">
           <div className="mb-1.5 flex items-center justify-between text-[11px] text-slate-400">
-            <span>آستانه مجاز ورود: ۶۸٪</span>
+            <span>
+              آستانهٔ مؤثر ورود:
+              {' '}
+              <span className="font-semibold text-slate-300 tabular-nums">
+                {faDigits(prediction.thresholdInfo?.effectiveThreshold ?? 68)}٪
+              </span>
+              {prediction.thresholdInfo && prediction.thresholdInfo.effectiveThreshold > (prediction.thresholdInfo?.minConfRequired ?? 68) && (
+                <span className="text-amber-400/90"> (شامل سربار نوسان)</span>
+              )}
+            </span>
             <span dir="ltr" className="font-mono tabular-nums">
               CALL {faDigits(prediction.callScore)}pt / PUT {faDigits(prediction.putScore)}pt
             </span>
           </div>
-          <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+          <div className="relative h-1.5 w-full overflow-visible rounded-full bg-slate-800">
             <div
               style={{ width: `${((prediction.confidence - 50) / 36) * 100}%` }}
               className={`h-full rounded-full transition-all duration-300 ${meterBg}`}
             />
+            {/* نشانگر آستانهٔ مؤثر روی خط سنج */}
+            {prediction.thresholdInfo && (
+              <div
+                className="absolute top-[-3px] h-[12px] w-[2px] rounded-full bg-slate-500"
+                style={{
+                  right: `${100 - ((prediction.thresholdInfo.effectiveThreshold - 50) / 36) * 100}%`,
+                }}
+                title={`آستانهٔ صدور سیگنال: ${faDigits(prediction.thresholdInfo.effectiveThreshold)}٪`}
+              />
+            )}
           </div>
         </div>
+
+        {/* v2.7.0 — «چرا WAIT؟» شفافیت عددی دقیق (درخواست کاربر) */}
+        {prediction.direction === 'WAIT' && prediction.thresholdInfo && (() => {
+          const f = describeWaitFactor(prediction);
+          const ti = prediction.thresholdInfo!;
+          return (
+            <div
+              className={`mt-3 rounded-lg border px-3 py-2.5 ${
+                f.closeness >= 0.7
+                  ? 'border-emerald-500/35 bg-emerald-500/[0.06]'
+                  : 'border-[#1E293B] bg-[#090D16]/60'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-200">
+                  <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                  چرا WAIT؟ — عامل غالب: {f.short}
+                </span>
+                <span
+                  className={`shrink-0 rounded-md px-1.5 py-0.5 font-mono text-[10px] tabular-nums ${
+                    f.closeness >= 0.7
+                      ? 'bg-emerald-500/15 text-emerald-300'
+                      : f.closeness >= 0.4
+                      ? 'bg-amber-500/15 text-amber-300'
+                      : 'bg-slate-800 text-slate-400'
+                  }`}
+                  title="نزدیکی به شرایط صدور سیگنال"
+                >
+                  نزدیکی {faDigits(Math.round(f.closeness * 100))}٪
+                </span>
+              </div>
+              <p className="mt-1.5 text-[10.5px] leading-5 text-slate-400">{f.detail}</p>
+              <div dir="ltr" className="mt-2 flex flex-wrap gap-1.5 font-mono text-[10px] tabular-nums">
+                <span className="rounded-md bg-[#111827] px-1.5 py-0.5 text-slate-300" title="اطمینان فعلی">
+                  conf {faDigits(ti.confidence)}٪
+                </span>
+                <span className="rounded-md bg-[#111827] px-1.5 py-0.5 text-slate-300" title="حد نصاب سشن">
+                  min {faDigits(ti.minConfRequired)}٪
+                </span>
+                <span className="rounded-md bg-[#111827] px-1.5 py-0.5 text-slate-300" title="لایه‌های هم‌سو از الزامی">
+                  layers {faDigits(ti.alignedLayers)}/{faDigits(ti.minLayersRequired)}
+                </span>
+                <span className="rounded-md bg-[#111827] px-1.5 py-0.5 text-slate-300" title="لبهٔ امتیاز از الزامی">
+                  edge {faDigits(ti.scoreDiff)}/{faDigits(ti.minEdgeRequired)}
+                </span>
+                {ti.hardBlockKind && (
+                  <span className="rounded-md bg-rose-500/10 px-1.5 py-0.5 text-rose-300" title="نوع بلوک سخت فعال">
+                    block: {ti.hardBlockKind}
+                  </span>
+                )}
+              </div>
+            </div>
+          );
+        })()}
 
         {/* Live Price & 5m OHLC Parity Strip */}
         <div className="mt-4 rounded-lg border border-[#1E293B] bg-[#090D16]/75 p-3">
