@@ -357,6 +357,121 @@ export function newsBlockFor(
 }
 
 // ---------------------------------------------------------------------------
+// ۱۳) رأی جهت تایم‌فریم‌ها — جهت هر تایمر مستقیماً در تصمیم نهایی لحاظ می‌شود
+//     (v2.2.0) — به‌جای نمایش شلوغ، خروجی همین رأی به اطمینان نهایی اضافه می‌شود.
+// ---------------------------------------------------------------------------
+export type TimerKey = '1m' | '5m' | '15m' | '1h';
+export const TIMER_VOTE_STEP = 2; // امتیاز هر تایم‌فریم هم‌سو/مخالف
+export const TIMER_VOTE_CAP = 6;  // سقف جریمه/پاداش کل
+
+export interface TimerDirectionVote {
+  directions: Record<TimerKey, TrendSlope>;
+  bonus: number; // مثبت = هم‌سویی، منفی = تعارض
+  agree: number;
+  disagree: number;
+  neutral: number;
+  note: string;
+}
+
+/**
+ * شیب EMA50 هر تایم‌فریم → رأی هم‌سویی با جهت کاندید.
+ * flat/unknown خنثی (fail-open)؛ هر تایم‌فریم ±۲ و کل محدود به ±۶.
+ */
+export function timerDirectionVote(
+  frames: Partial<Record<TimerKey, Candle[]>>,
+  candidateDir: 'CALL' | 'PUT'
+): TimerDirectionVote {
+  const keys: TimerKey[] = ['1m', '5m', '15m', '1h'];
+  const need = candidateDir === 'CALL' ? 'up' : 'down';
+  const against = candidateDir === 'CALL' ? 'down' : 'up';
+  const directions: Record<TimerKey, TrendSlope> = {
+    '1m': 'unknown', '5m': 'unknown', '15m': 'unknown', '1h': 'unknown',
+  };
+  let bonus = 0, agree = 0, disagree = 0, neutral = 0;
+  for (const k of keys) {
+    const candles = frames[k];
+    const slope = candles && candles.length >= 60 ? emaSlope(candles, 50) : 'unknown';
+    directions[k] = slope;
+    if (slope === need) { agree += 1; bonus += TIMER_VOTE_STEP; }
+    else if (slope === against) { disagree += 1; bonus -= TIMER_VOTE_STEP; }
+    else { neutral += 1; }
+  }
+  bonus = Math.max(-TIMER_VOTE_CAP, Math.min(TIMER_VOTE_CAP, bonus));
+  const arrow = (s: TrendSlope) => (s === 'up' ? '↑' : s === 'down' ? '↓' : '·');
+  const tail = bonus !== 0 ? ` · ${bonus > 0 ? '+' : ''}${bonus} اطمینان` : '';
+  const note =
+    `جهت تایم‌فریم‌ها: 1m ${arrow(directions['1m'])} · 5m ${arrow(directions['5m'])} · ` +
+    `15m ${arrow(directions['15m'])} · 1h ${arrow(directions['1h'])} ` +
+    `(${agree} هم‌سو / ${disagree} مخالف / ${neutral} خنثی${tail})`;
+  return { directions, bonus, agree, disagree, neutral, note };
+}
+
+// ---------------------------------------------------------------------------
+// ۱۴) تأثیر گرِیف اخبار روی اطمینان سیگنال (v2.2.0)
+//     بلوک ±۱۵ دقیقهٔ خبر High دست‌نخورده می‌ماند؛ اما تأثیر اخبار فقط
+//     «قطع/وصل» نیست: نزدیکی خبر مهم/متوسط، اطمینان را کاهش می‌دهد.
+// ---------------------------------------------------------------------------
+export const NEWS_NEAR_HIGH_MIN = 45; // تا ۴۵ دقیقه قبل از خبر High → جریمهٔ سنگین
+export const NEWS_HIGH_PENALTY = 8;
+export const NEWS_NEAR_MED_MIN = 30;  // پنجرهٔ خبر Medium → جریمهٔ سبک
+export const NEWS_MED_PENALTY = 4;
+
+export interface NewsImpact {
+  level: 'none' | 'blocked' | 'high-near' | 'medium-near';
+  event?: NewsEvent;
+  minutesToEvent?: number;
+  penalty: number; // واحد کاهش اطمینان (۰ = بدون تأثیر)
+  note: string;
+}
+
+export function newsImpactFor(events: NewsEvent[] | undefined, nowMs: number): NewsImpact {
+  const blockHit = newsBlockFor(events, nowMs);
+  if (blockHit.blocked && blockHit.event) {
+    return {
+      level: 'blocked',
+      event: blockHit.event,
+      penalty: 0,
+      note: `پنجرهٔ خبر مهم: «${blockHit.event.title}» (${blockHit.event.currency}) — توقف تا ۱۵ دقیقه پس از خبر`,
+    };
+  }
+  const empty: NewsImpact = { level: 'none', penalty: 0, note: 'بدون خبر فعال روی سیگنال' };
+  if (!events || events.length === 0) return empty;
+
+  let best: NewsImpact | null = null;
+  const pick = (cand: NewsImpact, distanceMin: number) => {
+    if (!best || (best.minutesToEvent ?? 1e9) > distanceMin) best = cand;
+  };
+  for (const ev of events) {
+    const impact = ev.impact.toLowerCase();
+    const minsTo = Math.round((ev.time - nowMs) / 60000);
+    if (impact === 'high' && minsTo > 0 && minsTo <= NEWS_NEAR_HIGH_MIN) {
+      pick(
+        {
+          level: 'high-near',
+          event: ev,
+          minutesToEvent: minsTo,
+          penalty: NEWS_HIGH_PENALTY,
+          note: `خبر مهم «${ev.title}» (${ev.currency}) ${minsTo} دقیقهٔ دیگر — اطمینان ${NEWS_HIGH_PENALTY} واحد کاهش یافت`,
+        },
+        minsTo
+      );
+    } else if (impact === 'medium' && Math.abs(minsTo) <= NEWS_NEAR_MED_MIN) {
+      pick(
+        {
+          level: 'medium-near',
+          event: ev,
+          minutesToEvent: minsTo,
+          penalty: NEWS_MED_PENALTY,
+          note: `خبر متوسط «${ev.title}» (${ev.currency}) در جریان/نزدیک — اطمینان ${NEWS_MED_PENALTY} واحد کاهش یافت`,
+        },
+        Math.abs(minsTo)
+      );
+    }
+  }
+  return best ?? empty;
+}
+
+// ---------------------------------------------------------------------------
 // ۱۲) تشخیص بازار OTC — شنبه/یکشنبه تهران
 // ---------------------------------------------------------------------------
 export function isOtcWeekend(nowMs: number): boolean {

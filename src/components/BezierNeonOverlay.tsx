@@ -400,7 +400,8 @@ export const BezierNeonOverlay = memo(function BezierNeonOverlay({
       const rect = canvas.getBoundingClientRect();
       width = rect.width;
       height = rect.height;
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      // DPR تا ۳ — کیفیت هنگام بزرگ‌نمایی مرورگر (>200٪) حفظ می‌شود (v2.2.0)
+      const dpr = Math.min(window.devicePixelRatio || 1, 3);
       canvas.width = Math.max(1, Math.floor(width * dpr));
       canvas.height = Math.max(1, Math.floor(height * dpr));
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);

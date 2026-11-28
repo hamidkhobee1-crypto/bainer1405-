@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Clock, Crosshair, Layers, Target, TrendingDown, TrendingUp } from 'lucide-react';
 import { AssetConfig, Candle, QuantPrediction } from '../types/trading';
 
@@ -48,7 +48,26 @@ export function QuantPredictionChart({
   remainingSeconds,
 }: QuantPredictionChartProps) {
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const hostRef = useRef<HTMLDivElement | null>(null);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+
+  // اندازهٔ واقعی میزبان — viewBox ۱:۱ با پیکسل‌های صفحه تا کیفیت با بزرگ‌نمایی/باز شدن نکاهد (v2.2.0)
+  const [size, setSize] = useState({ width: 920, height: 470 });
+  useEffect(() => {
+    const el = hostRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => {
+      const r = el.getBoundingClientRect();
+      if (r.width >= 60 && r.height >= 60) {
+        setSize((prev) => {
+          const next = { width: Math.round(r.width), height: Math.round(r.height) };
+          return prev.width === next.width && prev.height === next.height ? prev : next;
+        });
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const visibleCount = 30;
   const bbAll = useMemo(() => computeBollingerSeries(candles, 20, 2.2), [candles]);
@@ -57,8 +76,8 @@ export function QuantPredictionChart({
   const visibleCandles = useMemo(() => candles.slice(-visibleCount), [candles]);
   const visibleBB = useMemo(() => bbAll.slice(-visibleCount), [bbAll]);
 
-  const width = 920;
-  const height = 470;
+  const width = size.width;
+  const height = size.height;
   const padTop = 76;
   const padBottom = 38;
   const padLeft = 18;
@@ -351,14 +370,14 @@ export function QuantPredictionChart({
         </div>
       </div>
 
-      <svg
-        ref={svgRef}
-        viewBox={`0 0 ${width} ${height}`}
-        preserveAspectRatio="none"
-        onMouseMove={handleMouseMove}
-        onMouseLeave={() => setHoverIdx(null)}
-        className="h-full w-full"
-      >
+      <div ref={hostRef} className="absolute inset-0">
+        <svg
+          ref={svgRef}
+          viewBox={`0 0 ${width} ${height}`}
+          onMouseMove={handleMouseMove}
+          onMouseLeave={() => setHoverIdx(null)}
+          className="h-full w-full"
+        >
         <defs>
           <filter id="liveCandleGlow" x="-40%" y="-40%" width="180%" height="180%">
             <feGaussianBlur stdDeviation="3.5" result="blur" />
@@ -698,6 +717,7 @@ export function QuantPredictionChart({
           </text>
         </g>
       </svg>
+      </div>
     </div>
   );
 }

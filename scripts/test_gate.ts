@@ -21,6 +21,8 @@ import {
   isPriceInZone,
   mtfVerdict,
   newsBlockFor,
+  newsImpactFor,
+  timerDirectionVote,
   NO_TRADE_SCORE,
   wickToBodyExcessive,
   type LayerStatsMap,
@@ -214,6 +216,61 @@ check('تصمیم: بازار رنج → WAIT', dBlocked.finalDirection === 'WAI
 check('تصمیم: دلیل بلوک چاپینس ثبت شده', dBlocked.gateBlocks.some((b) => b.includes('Choppiness')), true);
 const dNews = runDecision(btc, { candles5m: makeCandles(230, { trendPct: 0.3 }), news: [{ title: 'CPI', currency: 'USD', impact: 'High', time: Date.now() }] }, false);
 check('تصمیم: خبر مهم → WAIT', dNews.finalDirection === 'WAIT', true);
+
+
+
+// ---- رأی جهت تایم‌فریم‌ها (v2.2.0) ----
+const framesUp = makeCandles(80, { trendPct: 0.4 });
+const framesDown = [...framesUp].reverse(); // همان سری معکوس → شیب نزولی قطعی
+const voteAllUp = timerDirectionVote({ '1m': framesUp, '5m': framesUp, '15m': framesUp, '1h': framesUp }, 'CALL');
+check('رأی تایمرها: چهار هم‌سو با CALL', voteAllUp.agree, 4);
+check('رأی تایمرها: سقف پاداش ۶', voteAllUp.bonus, 6);
+const voteMixed = timerDirectionVote({ '1m': framesUp, '5m': framesUp, '15m': framesDown, '1h': framesUp }, 'CALL');
+check('رأی تایمرها: سه هم‌سو + یک مخالف → ۴', voteMixed.bonus, 4);
+check('رأی تایمرها: مخالف شمرده شد', voteMixed.disagree, 1);
+const voteEmpty = timerDirectionVote({}, 'CALL');
+check('رأی تایمرها: بدون داده → خنثی (fail-open)', voteEmpty.bonus, 0);
+check('رأی تایمرها: بدون داده → ۴ خنثی', voteEmpty.neutral, 4);
+const votePut = timerDirectionVote({ '1m': framesDown, '5m': framesDown, '15m': framesDown, '1h': framesDown }, 'PUT');
+check('رأی تایمرها: نزولی با PUT هم‌سو', votePut.agree, 4);
+check('رأی تایمرها: جهت‌ها ثبت شدند', voteMixed.directions['15m'] === 'down' && voteMixed.directions['1m'] === 'up', true);
+check('رأی تایمرها: یادداشت حاوی جهت', voteAllUp.note.includes('جهت تایم‌فریم‌ها'), true);
+
+// ---- تأثیر گرِیف اخبار (v2.2.0) ----
+const nowV22 = Date.now();
+check('تأثیر خبر: بدون تقویم → none', newsImpactFor(undefined, nowV22).level, 'none');
+const blocked = newsImpactFor([{ title: 'NFP', currency: 'USD', impact: 'high', time: nowV22 - 5 * 60_000 }], nowV22);
+check('تأثیر خبر: High در ±۱۵ دقیقه → blocked', blocked.level, 'blocked');
+check('تأثیر خبر: blocked جریمه ندارد', blocked.penalty, 0);
+const highNear = newsImpactFor([{ title: 'CPI', currency: 'USD', impact: 'High', time: nowV22 + 30 * 60_000 }], nowV22);
+check('تأثیر خبر: High ۳۰ دقیقهٔ آینده → high-near', highNear.level, 'high-near');
+check('تأثیر خبر: جریمهٔ High = ۸', highNear.penalty, 8);
+check('تأثیر خبر: خارج از ۴۵ دقیقه → none', newsImpactFor([{ title: 'GDP', currency: 'USD', impact: 'high', time: nowV22 + 50 * 60_000 }], nowV22).level, 'none');
+const medNear = newsImpactFor([{ title: 'PMI', currency: 'USD', impact: 'Medium', time: nowV22 - 10 * 60_000 }], nowV22);
+check('تأثیر خبر: Medium در پنجرهٔ ۳۰ دقیقه → جریمهٔ ۴', medNear.penalty, 4);
+check('تأثیر خبر: Medium دور → none', newsImpactFor([{ title: 'PMI', currency: 'USD', impact: 'medium', time: nowV22 + 40 * 60_000 }], nowV22).level, 'none');
+const closest = newsImpactFor([
+  { title: 'A', currency: 'USD', impact: 'high', time: nowV22 + 40 * 60_000 },
+  { title: 'B', currency: 'USD', impact: 'high', time: nowV22 + 20 * 60_000 },
+], nowV22);
+check('تأثیر خبر: نزدیک‌ترین رویداد انتخاب می‌شود', closest.event?.title, 'B');
+
+// ---- یکپارچگی runDecision با گیت‌های جدید ----
+const dTimer = runDecision(btc, {
+  candles5m: framesUp,
+  candles1m: framesUp,
+  candles15m: framesUp,
+  candles1h: framesUp,
+}, false);
+check('تصمیم: رأی تایمرها در خروجی است', dTimer.timerVote.agree >= 0, true);
+check('تصمیم: یادداشت جهت تایم‌فریم‌ها ثبت شد', dTimer.reasons.some((r) => r.includes('جهت تایم‌فریم‌ها')), true);
+const dNearNews = runDecision(btc, {
+  candles5m: framesUp,
+  news: [{ title: 'CPI', currency: 'USD', impact: 'high', time: nowV22 + 30 * 60_000 }],
+}, false);
+check('تصمیم: تأثیر خبر high-near در خروجی', dNearNews.newsImpact?.level, 'high-near');
+check('تصمیم: جریمهٔ خبر در اطمینان اعمال شد', dNearNews.newsImpact?.penalty, 8);
+check('تصمیم: بدون خبر → newsImpact undefined', runDecision(btc, { candles5m: framesUp }, false).newsImpact, undefined);
 
 console.log(`\nنتایج: ${pass} PASS / ${fail} FAIL`);
 if (fail > 0) process.exit(1);

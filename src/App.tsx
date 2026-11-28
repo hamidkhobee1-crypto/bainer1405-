@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Radar, ShieldAlert, Sparkles, TrendingDown, TrendingUp } from 'lucide-react';
+import { AlertTriangle, Radar, ShieldAlert, TrendingDown, TrendingUp } from 'lucide-react';
+import { AccuracyPanel } from './components/AccuracyPanel';
 import { AssetTabs } from './components/AssetTabs';
 import { CountdownTimer } from './components/CountdownTimer';
 import { Header } from './components/Header';
@@ -22,6 +23,7 @@ import {
   type BacktestResult,
   type DecisionOutcome,
 } from './engine/gatekeeper';
+import { runWalkForwardBacktest, type WalkForwardResult } from './engine/walkforward';
 import { getSessionStatus, selectBestOpportunity } from './engine/quantEngine';
 import {
   APPROX_SETTLE_DELAY_MS,
@@ -56,12 +58,11 @@ import {
   SignalRecord,
   TickerSnapshot,
 } from './types/trading';
-import { playReminderChime, playSignalChime, unlockAudioContext } from './utils/audio';
+import { playSignalChime, unlockAudioContext } from './utils/audio';
 
 const STORAGE_SIGNALS_KEY = 'quant_oracle_signals_v1';
 const STORAGE_SOUND_KEY = 'quant_oracle_sound_v1';
 const STORAGE_RESCAN_KEY = 'quant_oracle_rescan_v1';
-const STORAGE_BREAK_KEY = 'quant_oracle_break_v1';
 
 function loadLayerStats(assetId: AssetId): LayerStatsMap {
   try {
@@ -97,7 +98,6 @@ function mergeLayerStats(prev: LayerStatsMap, fresh: LayerStatsMap): LayerStatsM
 }
 
 const RESCAN_ALLOWED = new Set([0, 60, 180, 300, 900]);
-const BREAK_ALLOWED = new Set([0, 25, 45, 60]);
 
 function loadStoredTimerOption(key: string, allowed: Set<number>, fallback: number): number {
   try {
@@ -218,27 +218,25 @@ export default function App() {
   );
   const [lastAutoTriggerAt, setLastAutoTriggerAt] = useState<number | null>(null);
   const [sessionState, setSessionState] = useState(() => getSessionStatus(new Date()));
-  const [autoSelectBest, setAutoSelectBest] = useState<boolean>(true);
   const [scanningAll, setScanningAll] = useState<boolean>(false);
   const [backtestInfo, setBacktestInfo] = useState<Partial<Record<AssetId, BacktestResult>>>({});
   const [serverStats, setServerStats] = useState<ServerStats | null>(null);
   const [newsEvents, setNewsEvents] = useState<CalendarEvent[] | undefined>(undefined);
   const [streamLatencyMs, setStreamLatencyMs] = useState<number | null>(null);
+  const [wfInfo, setWfInfo] = useState<Partial<Record<AssetId, WalkForwardResult>>>({});
+  const [wfRunning, setWfRunning] = useState<boolean>(false);
 
   const newsEventsRef = useRef<CalendarEvent[] | undefined>(undefined);
   const streamLatencyRef = useRef<number | null>(null);
   const backtestCacheRef = useRef<Map<AssetId, { key: number; result: BacktestResult }>>(new Map());
+  const wfCacheRef = useRef<Map<AssetId, { key: number; result: WalkForwardResult }>>(new Map());
 
-  // ---- تایمرهای عملیاتی (پنل جدید) ----
+  // ---- تایمرهای عملیاتی ----
   const [sessionStartMs] = useState<number>(() => Date.now());
   const [rescanIntervalSec, setRescanIntervalSec] = useState<number>(() =>
     loadStoredTimerOption(STORAGE_RESCAN_KEY, RESCAN_ALLOWED, 0)
   );
   const [lastRescanAt, setLastRescanAt] = useState<number>(() => Date.now());
-  const [breakReminderMin, setBreakReminderMin] = useState<number>(() =>
-    loadStoredTimerOption(STORAGE_BREAK_KEY, BREAK_ALLOWED, 0)
-  );
-  const [lastBreakAt, setLastBreakAt] = useState<number>(() => Date.now());
 
   const candlesCacheRef = useRef<Partial<Record<AssetId, Candle[]>>>({});
   const closedKlinesRef = useRef<Record<string, Candle>>({});
@@ -252,17 +250,12 @@ export default function App() {
   const lastOpenedBucketRef = useRef<number>(Math.floor(Date.now() / FIVE_MINUTES_MS));
   const selectedAssetRef = useRef<AssetId>(selectedAssetId);
   const soundEnabledRef = useRef<boolean>(soundEnabled);
-  const autoSelectRef = useRef<boolean>(autoSelectBest);
   const remainingSecRef = useRef<number>(remainingSeconds);
   const scanningRef = useRef<boolean>(scanningAll);
 
   useEffect(() => {
     selectedAssetRef.current = selectedAssetId;
   }, [selectedAssetId]);
-
-  useEffect(() => {
-    autoSelectRef.current = autoSelectBest;
-  }, [autoSelectBest]);
 
   useEffect(() => {
     scanningRef.current = scanningAll;
@@ -304,22 +297,10 @@ export default function App() {
     }
   }, [rescanIntervalSec]);
 
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_BREAK_KEY, String(breakReminderMin));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [breakReminderMin]);
-
   // تغییر گزینه‌ها چرخهٔ شمارش همان تایمر را از نو آغاز می‌کند
   useEffect(() => {
     setLastRescanAt(Date.now());
   }, [rescanIntervalSec]);
-
-  useEffect(() => {
-    setLastBreakAt(Date.now());
-  }, [breakReminderMin]);
 
   const activeAsset = ASSET_MAP[selectedAssetId];
 
@@ -404,6 +385,31 @@ export default function App() {
       }
     } catch {
       // بک‌تست هرگز نباید جریان اصلی را بشکند
+    }
+  }, []);
+
+  /** اعتبارسنجی آماری Walk-Forward — غیرمسدودکننده، با کش هر کندل (v2.2.0) */
+  const runWalkForwardForAsset = useCallback(async (assetId: AssetId, candles: Candle[]) => {
+    if (candles.length < 230) return;
+    const key = Math.floor(Date.now() / FIVE_MINUTES_MS);
+    const cached = wfCacheRef.current.get(assetId);
+    if (cached && cached.key === key) {
+      setWfInfo((prev) => ({ ...prev, [assetId]: cached.result }));
+      return;
+    }
+    setWfRunning(true);
+    try {
+      // نفس کوتاه به رندر — محاسبهٔ سنگین موتور، UI را فریز نکند
+      await new Promise((r) => window.setTimeout(r, 30));
+      const result = runWalkForwardBacktest(ASSET_MAP[assetId], candles, { lookback: 110 });
+      if (result) {
+        wfCacheRef.current.set(assetId, { key, result });
+        setWfInfo((prev) => ({ ...prev, [assetId]: result }));
+      }
+    } catch {
+      // اعتبارسنجی هرگز نباید جریان اصلی را بشکند
+    } finally {
+      setWfRunning(false);
     }
   }, []);
 
@@ -511,6 +517,7 @@ export default function App() {
         const outcome = runDecision(asset, {
           candles5m: effectiveCandles,
           source: feed.source,
+          candles1m: htf.candles1m,
           candles15m: htf.candles15m,
           candles1h: htf.candles1h,
           btcCandles: candlesCacheRef.current.BTCUSDT,
@@ -530,9 +537,10 @@ export default function App() {
         }, isOfficialTrigger);
         setPredictions((prev) => ({ ...prev, [assetId]: outcome }));
 
-        // بک‌تست نرخ برد واقعی فقط برای دارایی انتخابی (غیرمسدودکننده)
+        // بک‌تست + اعتبارسنجی Walk-Forward فقط برای دارایی انتخابی (غیرمسدودکننده)
         if (assetId === selectedAssetRef.current && feed.candles.length >= 230) {
           void runBacktestForAsset(assetId, feed.candles);
+          void runWalkForwardForAsset(assetId, feed.candles);
         }
 
         if (isOfficialTrigger && autoRecord) {
@@ -549,7 +557,7 @@ export default function App() {
         }
       }
     },
-    [recordSignalEntry, runBacktestForAsset, syncTargetCandleEntries]
+    [recordSignalEntry, runBacktestForAsset, runWalkForwardForAsset, syncTargetCandleEntries]
   );
 
   const scanAllAssets = useCallback(
@@ -578,16 +586,14 @@ export default function App() {
         }
 
         const bestSummary = selectBestOpportunity(scannedMap);
-        if (bestSummary && (autoSelectRef.current || forceAutoPick)) {
+        // انتخاب خودکار بهترین فرصت — همیشه فعال (بدون کلید تکراری در UI)
+        if (bestSummary) {
           setSelectedAssetId(bestSummary.best.assetId);
         }
 
         if (isOfficialTrigger) {
           setLastAutoTriggerAt(Date.now());
-          const targetPred =
-            bestSummary && (autoSelectRef.current || forceAutoPick)
-              ? bestSummary.best
-              : scannedMap[selectedAssetRef.current];
+          const targetPred = bestSummary ? bestSummary.best : scannedMap[selectedAssetRef.current];
           if (targetPred && (targetPred.direction === 'CALL' || targetPred.direction === 'PUT')) {
             recordSignalEntry(targetPred, undefined, true, officialTargetOpenTime);
           }
@@ -889,7 +895,7 @@ export default function App() {
     };
   }, [scanAllAssets]);
 
-  // حلقهٔ تایمرهای عملیاتی: بازاسکن دوره‌ای + یادآور استراحت + نوسازی خبر/آمار + تأخیر استریم (دقت ۱ ثانیه)
+  // حلقهٔ تایمرهای عملیاتی: بازاسکن دوره‌ای + نوسازی خبر/آمار + تأخیر استریم (دقت ۱ ثانیه)
   useEffect(() => {
     let newsTick = 0;
     const handleTimers = () => {
@@ -920,19 +926,11 @@ export default function App() {
         setLastRescanAt(now);
         scanAllAssets(false);
       }
-
-      // یادآور استراحت — زنگ ملایم و آغاز خودکار چرخهٔ بعدی
-      if (breakReminderMin > 0 && now - lastBreakAt >= breakReminderMin * 60_000) {
-        setLastBreakAt(now);
-        if (soundEnabledRef.current) {
-          playReminderChime();
-        }
-      }
     };
 
     const timerTimer = window.setInterval(handleTimers, 1000);
     return () => window.clearInterval(timerTimer);
-  }, [scanAllAssets, rescanIntervalSec, breakReminderMin, lastRescanAt, lastBreakAt]);
+  }, [scanAllAssets, rescanIntervalSec, lastRescanAt]);
 
   // Atomic 5-minute clock loop (250ms precision)
   useEffect(() => {
@@ -972,11 +970,12 @@ export default function App() {
         window.setTimeout(() => {
           settlePendingSignals();
           scanAllAssets(false);
-          // بک‌تست تازهٔ دارایی انتخابی روی کندل بسته‌شدهٔ جدید
+          // بک‌تست و Walk-Forward تازهٔ دارایی انتخابی روی کندل بسته‌شدهٔ جدید
           const sel = selectedAssetRef.current;
           const selCandles = candlesCacheRef.current[sel];
           if (selCandles && selCandles.length >= 230) {
             void runBacktestForAsset(sel, selCandles);
+            void runWalkForwardForAsset(sel, selCandles);
           }
         }, 1200);
       }
@@ -1094,94 +1093,53 @@ export default function App() {
           </div>
         )}
 
-        {/* Clean Asset Dropdown + Smart 20-Market Opportunity Recommender */}
+        {/* Clean Asset Dropdown + یک دکمهٔ واحد اسکن هوشمند (بدون تکرار — v2.2.0) */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <AssetTabs
             selectedAssetId={selectedAssetId}
             recommendedAssetId={bestOpportunity?.best.assetId}
             onSelectAsset={(id) => {
               unlockAudioContext();
-              setAutoSelectBest(false);
               setSelectedAssetId(id);
             }}
           />
 
           <div className="flex flex-wrap items-center gap-2">
-            {bestOpportunity && bestAsset && (
-              <button
-                type="button"
-                onClick={() => {
-                  unlockAudioContext();
-                  setAutoSelectBest(true);
-                  setSelectedAssetId(bestAsset.id);
-                }}
-                className={`inline-flex h-10 items-center gap-2 rounded-xl border px-3.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
-                  bestOpportunity.best.direction === 'CALL'
-                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/15'
-                    : bestOpportunity.best.direction === 'PUT'
-                    ? 'border-rose-500/40 bg-rose-500/10 text-rose-300 hover:bg-rose-500/15'
-                    : 'border-[#1E293B] bg-[#111827]/80 text-slate-300 hover:border-slate-700'
-                }`}
-              >
-                <Sparkles className="h-3.5 w-3.5 shrink-0" />
-                <span>
-                  {bestOpportunity.best.direction === 'WAIT'
-                    ? 'آماده‌ترین گزینه:'
-                    : 'پیشنهاد هوشمند:'}
-                </span>
-                <span className="font-semibold text-slate-100">{bestAsset.shortLabel}</span>
-                {bestOpportunity.best.direction === 'CALL' && (
-                  <span className="inline-flex items-center gap-0.5 font-semibold text-emerald-400">
-                    <TrendingUp className="h-3.5 w-3.5" />
-                    صعودی
-                  </span>
-                )}
-                {bestOpportunity.best.direction === 'PUT' && (
-                  <span className="inline-flex items-center gap-0.5 font-semibold text-rose-400">
-                    <TrendingDown className="h-3.5 w-3.5" />
-                    نزولی
-                  </span>
-                )}
-                <span dir="ltr" className="font-mono font-bold tabular-nums">
-                  {bestOpportunity.best.confidence}%
-                </span>
-              </button>
-            )}
-
+            {/* اسکن هوشمند — نتیجهٔ بهترین گزینه در همان دکمهٔ دیده می‌شود */}
             <button
               type="button"
               onClick={() => {
                 unlockAudioContext();
-                setAutoSelectBest((prev) => {
-                  const next = !prev;
-                  if (next && bestOpportunity) {
-                    setSelectedAssetId(bestOpportunity.best.assetId);
-                  }
-                  return next;
-                });
-              }}
-              aria-pressed={autoSelectBest}
-              className={`inline-flex h-10 items-center gap-1.5 rounded-xl border px-3 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
-                autoSelectBest
-                  ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-300'
-                  : 'border-[#1E293B] bg-[#111827]/80 text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <span>انتخاب خودکار: {autoSelectBest ? 'فعال' : 'دستی'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                unlockAudioContext();
-                setAutoSelectBest(true);
                 scanAllAssets(false, true);
               }}
               disabled={scanningAll}
-              className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-[#1E293B] bg-[#111827]/80 px-3 text-xs font-medium text-slate-200 transition-colors hover:border-slate-700 hover:bg-slate-800/80 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+              title="اسکن همهٔ بازارها و انتخاب خودکار بهترین فرصت — جهت تایم‌فریم‌ها و تأثیر خبر در امتیاز هر دارایی لحاظ می‌شود"
+              className={`inline-flex h-10 items-center gap-2 rounded-xl border px-3.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 disabled:opacity-60 ${
+                bestOpportunity && bestOpportunity.best.direction === 'CALL'
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/15'
+                  : bestOpportunity && bestOpportunity.best.direction === 'PUT'
+                  ? 'border-rose-500/40 bg-rose-500/10 text-rose-300 hover:bg-rose-500/15'
+                  : 'border-[#1E293B] bg-[#111827]/80 text-slate-200 hover:border-slate-700'
+              }`}
             >
               <Radar className={`h-3.5 w-3.5 text-emerald-400 ${scanningAll ? 'animate-spin' : ''}`} />
-              <span>{scanningAll ? 'در حال اسکن...' : 'اسکن هوشمند'}</span>
+              <span>{scanningAll ? 'در حال اسکن…' : 'اسکن هوشمند'}</span>
+              {!scanningAll && bestOpportunity && bestAsset && (
+                <>
+                  <span className="text-slate-600" aria-hidden="true">·</span>
+                  <span className="text-slate-400">بهترین:</span>
+                  <span className="font-semibold text-slate-100">{bestAsset.shortLabel}</span>
+                  {bestOpportunity.best.direction === 'CALL' && (
+                    <TrendingUp className="h-3.5 w-3.5 text-emerald-400" />
+                  )}
+                  {bestOpportunity.best.direction === 'PUT' && (
+                    <TrendingDown className="h-3.5 w-3.5 text-rose-400" />
+                  )}
+                  <span dir="ltr" className="font-mono font-bold tabular-nums text-slate-100">
+                    {bestOpportunity.best.confidence}%
+                  </span>
+                </>
+              )}
             </button>
           </div>
         </div>
@@ -1203,16 +1161,12 @@ export default function App() {
             />
             <TimerPanel
               nowMs={nowMs}
-              fiveMinRemainingSec={remainingSeconds}
               sessionStartMs={sessionStartMs}
-              lastAutoTriggerAt={lastAutoTriggerAt}
               scanningAll={scanningAll}
               rescanIntervalSec={rescanIntervalSec}
               lastRescanAt={lastRescanAt}
-              breakReminderMin={breakReminderMin}
-              lastBreakAt={lastBreakAt}
+              timerVote={activePrediction?.timerVote ?? null}
               onChangeRescanInterval={setRescanIntervalSec}
-              onChangeBreakReminder={setBreakReminderMin}
             />
             <SignalCard
               asset={activeAsset}
@@ -1232,6 +1186,20 @@ export default function App() {
             />
           </div>
         </div>
+
+        {/* اعتبارسنجی آماری Walk-Forward + تأثیر اخبار — جمع‌شونده، پیش‌فرض بسته */}
+        <AccuracyPanel
+          asset={activeAsset}
+          wf={wfInfo[selectedAssetId] ?? null}
+          wfRunning={wfRunning}
+          newsEvents={newsEvents}
+          nowMs={nowMs}
+          signals={signals}
+          onRun={() => {
+            unlockAudioContext();
+            runWalkForwardForAsset(selectedAssetId, candlesByAsset[selectedAssetId] ?? []);
+          }}
+        />
 
         <SignalHistoryTable
           signals={signals}

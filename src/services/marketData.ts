@@ -410,6 +410,7 @@ export async function fetchLiveTickers(): Promise<ServerTickerMap['tickers']> {
 // تایم‌فریم‌های بالاتر (15m / 1h) برای فیلتر مولتی‌تایم‌فریم — کش ۵ دقیقه‌ای
 // ---------------------------------------------------------------------------
 export interface HigherTimeframes {
+  candles1m?: Candle[];
   candles15m?: Candle[];
   candles1h?: Candle[];
 }
@@ -421,7 +422,7 @@ export async function fetchHigherTimeframes(assetId: AssetId): Promise<HigherTim
   const cached = htfCache[assetId];
   if (cached && Date.now() - cached.at < HTF_TTL_MS) return cached.value;
 
-  const load = async (tf: '15m' | '1h'): Promise<Candle[] | undefined> => {
+  const load = async (tf: '1m' | '15m' | '1h'): Promise<Candle[] | undefined> => {
     try {
       const res = await fetch(`/api/klines/${encodeURIComponent(assetId)}?tf=${tf}`, {
         signal: AbortSignal.timeout(8000),
@@ -435,8 +436,8 @@ export async function fetchHigherTimeframes(assetId: AssetId): Promise<HigherTim
     }
   };
 
-  const [c15, c1h] = await Promise.all([load('15m'), load('1h')]);
-  const value: HigherTimeframes = { candles15m: c15, candles1h: c1h };
+  const [c1m, c15, c1h] = await Promise.all([load('1m'), load('15m'), load('1h')]);
+  const value: HigherTimeframes = { candles1m: c1m, candles15m: c15, candles1h: c1h };
   htfCache[assetId] = { at: Date.now(), value };
   return value;
 }

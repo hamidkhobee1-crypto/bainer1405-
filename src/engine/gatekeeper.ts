@@ -33,12 +33,15 @@ import {
   entryZone,
   isChoppyMarket,
   mtfVerdict,
-  newsBlockFor,
+  newsImpactFor,
+  timerDirectionVote,
   NO_TRADE_SCORE,
   wickToBodyExcessive,
   type BreakerState,
   type LayerStatsMap,
   type NewsEvent,
+  type NewsImpact,
+  type TimerDirectionVote,
 } from './filters';
 import { judgeSignal } from './settlement';
 import {
@@ -67,6 +70,7 @@ export interface CvdSnapshot {
 export interface DecisionContext {
   candles5m: Candle[];
   source?: MarketDataSource;
+  candles1m?: Candle[];
   candles15m?: Candle[];
   candles1h?: Candle[];
   btcCandles?: Candle[];
@@ -90,6 +94,8 @@ export interface DecisionOutcome extends QuantPrediction {
   confidenceSource: 'engine' | 'backtest';
   breaker?: BreakerState;
   newsEvent?: string;
+  timerVote: TimerDirectionVote;
+  newsImpact?: NewsImpact;
 }
 
 function pushBlock(blocks: string[], note: string) {
@@ -123,13 +129,12 @@ export function runDecision(
     }
   }
 
-  // 1) تقویم اقتصادی
-  const newsHit = newsBlockFor(ctx.news, nowMs);
-  if (newsHit.blocked && newsHit.event) {
-    pushBlock(
-      blocks,
-      `پنجرهٔ خبر مهم: «${newsHit.event.title}» (${newsHit.event.currency}) — توقف تا ۱۵ دقیقه پس از خبر`
-    );
+  // 1) تقویم اقتصادی — بلوک ±۱۵ دقیقه + تأثیر گرِیف نزدیکی خبر روی اطمینان
+  const newsImpact = newsImpactFor(ctx.news, nowMs);
+  if (newsImpact.level === 'blocked' && newsImpact.event) {
+    pushBlock(blocks, newsImpact.note);
+  } else if (newsImpact.level !== 'none') {
+    notes.push(newsImpact.note);
   }
 
   const candidateDir =
@@ -138,6 +143,18 @@ export function runDecision(
         ? 'CALL'
         : 'PUT'
       : base.direction;
+
+  // 1.ب) رأی جهت تایم‌فریم‌ها — جهت تایمرها در تصمیم نهایی لحاظ می‌شود (v2.2.0)
+  const timerVote = timerDirectionVote(
+    {
+      '1m': ctx.candles1m,
+      '5m': ctx.candles5m,
+      '15m': ctx.candles15m,
+      '1h': ctx.candles1h,
+    },
+    candidateDir
+  );
+  notes.push(timerVote.note);
 
   // 2) همبستگی بیت‌کوین
   const btcMove = btcRecentMovePct(ctx.btcCandles);
@@ -182,10 +199,16 @@ export function runDecision(
     pushBlock(blocks, 'دروازهٔ ATR: نوسان انفجاری — خارج از ظرفیت پیش‌بینی ۵ دقیقه‌ای');
   }
 
-  // وزن پویا روی امتیاز اطمینان موتور
+  // وزن پویا + رأی تایم‌فریم‌ها − جریمهٔ خبر، روی امتیاز اطمینان موتور
   const dyn = dynamicWeightAdjustment(base.layers, ctx.layerStats ?? {}, candidateDir);
   notes.push(...dyn.notes);
-  const adjustedConfidence = Math.max(50, Math.min(92, base.confidence + dyn.bonus));
+  const adjustedConfidence = Math.max(
+    50,
+    Math.min(
+      92,
+      base.confidence + dyn.bonus + timerVote.bonus - newsImpact.penalty
+    )
+  );
 
   // 8) عدم تعادل دفتر سفارشات
   if (ctx.depth?.available && base.direction !== 'WAIT') {
@@ -261,7 +284,9 @@ export function runDecision(
     dynamicBonus: dyn.bonus,
     confidenceSource: 'engine',
     breaker,
-    newsEvent: newsHit.event?.title,
+    newsEvent: newsImpact.event?.title,
+    timerVote,
+    newsImpact: newsImpact.level === 'none' ? undefined : newsImpact,
     reasons: buildReasons(base.reasons, gateSummary, notes),
     evaluatedAt: nowMs,
   };

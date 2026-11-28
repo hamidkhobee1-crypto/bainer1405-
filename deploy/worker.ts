@@ -1,9 +1,9 @@
 /**
- * Cloudflare Worker — پورت API سرور (server.ts) برای Workers + Assets — v2.1.2
+ * Cloudflare Worker — پورت API سرور (server.ts) برای Workers + Assets — v2.2.0
  *
  * مسیرها:
  *   GET  /api/health                       سلامت + نسخه (+ Turso available)
- *   GET  /api/klines/:assetId?tf=5m|15m|1h کندل‌ها (بایننس→OKX→Bybit)
+ *   GET  /api/klines/:assetId?tf=1m|5m|15m|1h کندل‌ها (بایننس→OKX→Bybit)
  *   GET  /api/tickers                      تیکرهای زنده
  *   GET  /api/depth?asset=...              دفتر سفارشات + عدم تعادل ±۲٪ + دیوارها
  *   GET  /api/news                         تقویم اقتصادی (آینهٔ GitHub + کش edge + پشتیبان Turso)
@@ -51,6 +51,7 @@ const BINANCE_SYMBOLS: Record<string, string> = {
 
 /** نگاشت tf به پارامترهای هر منبع */
 const TF_MAP: Record<string, { binance: string; okx: string; bybit: string; ms: number }> = {
+  '1m': { binance: '1m', okx: '1m', bybit: '1', ms: 60_000 },
   '5m': { binance: '5m', okx: '5m', bybit: '5', ms: 300_000 },
   '15m': { binance: '15m', okx: '15m', bybit: '15', ms: 900_000 },
   '1h': { binance: '1h', okx: '1H', bybit: '60', ms: 3_600_000 },
@@ -469,7 +470,7 @@ async function fetchNewsCalendar(env: Env, ctx?: ExecutionContext): Promise<News
   for (const url of NEWS_SOURCES) {
     try {
       const res = await fetch(url, {
-        headers: { Accept: 'application/json', 'User-Agent': 'QuantOracle/2.1.2' },
+        headers: { Accept: 'application/json', 'User-Agent': 'QuantOracle/2.2.0' },
         signal: AbortSignal.timeout(6000),
       });
       newsDiag.push(`${new URL(url).host}:${res.status}`);
@@ -770,12 +771,12 @@ const worker: Handler = {
       return json({
         ok: true,
         service: 'quant-oracle',
-        version: '2.1.2',
+        version: '2.2.0',
         db: db.available,
         gates: [
-          'circuit-breaker', 'news-blocker', 'btc-shock', 'mtf-ema50-200',
-          'choppiness', 'adx', 'wick-body', 'atr-gate', 'no-trade-80',
-          'order-book-imbalance', 'cvd', 'dynamic-weights', 'backtest-winrate',
+          'circuit-breaker', 'news-blocker', 'news-impact', 'btc-shock', 'mtf-ema50-200',
+          'timer-direction', 'choppiness', 'adx', 'wick-body', 'atr-gate', 'no-trade-80',
+          'order-book-imbalance', 'cvd', 'dynamic-weights', 'backtest-winrate', 'walk-forward',
         ],
       });
     }
