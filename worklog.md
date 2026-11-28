@@ -398,3 +398,44 @@
 | پنل تایمرها مخفی ولی مؤثر | 🟢 | DOM غایب + health gate `timer-direction` + test_gate ۷۳ |
 | «اسکن: خاموش» حذف | 🟢 | DOM: متن غایب؛ کد rescan پاک شد |
 | دلایل تکنیکال کشویی | 🟢 | پیش‌فرض بسته؛ کلیک → باز (aria-expanded) |
+
+---
+
+# v2.4.0 — افزودن ۲۰ ارز دیجیتال جدید (پیام ۱۹: «تعداد ارزها را ۲۰ دیگر اضافه کن از رمز ارزها»)
+
+## درخواست کاربر (پیام ۱۹)
+بیست جفت‌ارز کریپتو دیگر به فهرست اسکن اضافه شود؛ هر جفت باید از تمام ۱۳ گیت موتور عبور کند و با OTC/حذف تکرار/گیت خبر/رأی تایم‌فریم‌ها/انتخابگر تایم‌فریم سازگار باشد.
+
+## تغییرات
+| حوزه | فایل | شرح |
+|---|---|---|
+| Assets | src/constants/assets.ts | ۲۰ جفت جدید اسپات لیکویید بایننس: ATOM، ETC، FIL، XLM، HBAR، ICP، ARB، OP، INJ، SEI، AAVE، SHIB، PEPE، WIF، BONK، GALA، SAND، MANA، XTZ، VET — هرکدام با label/shortLabel فارسی/binanceSymbol/ccFsym/ccTsym/tvSymbol/decimals/basePrice/volatility کامل؛ مجموع ۴۰ دارایی (۳۸ کریپتو + طلا PAXG + یورو/دلار) |
+| Types | src/types/trading.ts | ۲۰ شناسهٔ جدید به اتحادیهٔ AssetId اضافه شد (تیپ‌ایمنی کامل؛ tsc اجازهٔ هر id ناشناخته را نمی‌دهد) |
+| Server | deploy/worker.ts | BINANCE_SYMBOLS هر ۲۰ نماد جدید را مسیریابی می‌کند (پروکسی /api/klines/:id)؛ نسخهٔ health/UA → 2.4.0 |
+| Scan | src/App.tsx | دستهٔ اسکن از ۵ به ۸ دارایی — دیوار-ساعت اسکن رسمی 00:05 برای ۴۰ دارایی کوتاه می‌مانَد (۵×۸=۲ موج) |
+| Test | scripts/test_assets.ts | **تست جدید ۱۱ ASSERT**: تعداد/یکتایی/فیلدها/لیبل/tvSymbol/مسیر پروکسی سرور + اسموک ۱۳ گیت روی هر ۲۰ ارز جدید به‌صورت تک‌تک |
+
+## تست (۱۷۸ PASS)
+- `tsc --noEmit` تمیز
+- test_gate **73** · test_timers **31** · test_settlement **23** · test_news **17** · test_walkforward **23** · test_assets **11** — همه PASS
+
+## noQA (پیش‌فرض‌های گرفته‌شده)
+1. انتخاب ۲۰ ارز از معیار «اسپات لیکویید بایننس با پشتیبانی OKX/Bybit/CryptoCompare/TradingView» انجام شد؛ memecoinها (SHIB/PEPE/WIF/BONK) برای پوشش نوسان بالا گنجانده شدند
+2. basePrice فقط فال‌بک دادهٔ ساختگی است؛ منبع واقعی فید زندهٔ چندمنبعی است (binance → okx → bybit → cryptocompare)
+3. decimals کوچک‌ترین لات نمایش قیمت است؛ محاسبات موتور با دقت کامل شناور انجام می‌شود
+
+## شواهد اجرا (زنده)
+- Deploy: همان ورکر کانونی `bainri-apshn-koi-2` → `https://bainri-apshn-koi-2.hamid-khobee1.workers.dev` (بدون ورکر جدید)
+- health → `{ok:true, version:"2.4.0", db:true, gates:16}`
+- فید واقعی ۴ نمونه: PEPEUSDT (bybit, 220 کندل), ATOMUSDT (bybit), SHIBUSDT (bybit), BONKUSDT (okx) — همه ۲۲۰ کندل ۵m واقعی
+- DOM زنده: لیست دارایی = **۴۰ مورد**، هر ۲۰ ارز جدید حاضر؛ انتخاب PEPE/USDT → کارت سیگنال رندر شد؛ اسکرین‌شات: download/v240-live-pepe.png
+- رگرسیون v2.2/v2.3 روی همان اسکران: «اسکن: خاموش» غایب، «یادآور استراحت» غایب، پنل تایمرها غایب، Walk-Forward حاضر
+
+## جدول صداقت
+| ادعا | وضعیت | شاهد |
+|---|---|---|
+| ۲۰ ارز جدید اضافه شد | 🟢 | DOM=۴۰ + test_assets ۲۰/۲۰ |
+| هر جفت از ۱۳ گیت عبور می‌کند | 🟢 | اسموک runDecision تک‌تک: 20/20 بدون استثنا |
+| فید واقعی (نه ساختگی) | 🟢 | bybit/okx با قیمت واقعی بازار |
+| اسکن 00:05 کوتاه می‌مانَد | 🟢 | دستهٔ ۸تایی → ۵ موج |
+| سازگاری با گیت خبر/OTC/تایم‌فریم | 🟢 | همان خط لولهٔ موتور؛ test_gate ۷۳ همچنان PASS |

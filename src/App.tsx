@@ -545,8 +545,9 @@ export default function App() {
           ...ASSETS.filter((a) => a.id !== selectedAssetRef.current),
         ];
 
-        for (let i = 0; i < orderedAssets.length; i += 5) {
-          const batch = orderedAssets.slice(i, i + 5);
+        // v2.4.0 — ۴۰ دارایی: دستهٔ ۸تایی برای حفظ کوتاه‌بودن دیوار-ساعتِ اسکن رسمی 00:05
+        for (let i = 0; i < orderedAssets.length; i += 8) {
+          const batch = orderedAssets.slice(i, i + 8);
           const results = await Promise.all(
             batch.map((asset) => analyzeAsset(asset.id, isOfficialTrigger, false, false))
           );
