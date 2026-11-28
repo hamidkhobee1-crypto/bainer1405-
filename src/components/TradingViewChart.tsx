@@ -13,6 +13,8 @@ interface TradingViewChartProps {
   remainingSeconds: number;
   /** کندل‌های تایم‌فریم بالاتر از موتور (۱m/۱۵m/۱h) — v2.3.0 */
   htf?: HigherTimeframes;
+  /** v2.5.0 — پریود سیگنال برای زمان‌سنج چارت و برچسب‌ها */
+  signalPeriodMs?: number;
 }
 
 type ChartMode = 'quant' | 'tradingview';
@@ -34,6 +36,7 @@ export function TradingViewChart({
   prediction,
   remainingSeconds,
   htf,
+  signalPeriodMs = 300_000,
 }: TradingViewChartProps) {
   const [chartMode, setChartMode] = useState<ChartMode>('quant');
   const [chartTf, setChartTf] = useState<ChartTf>('5m');
@@ -131,6 +134,7 @@ export function TradingViewChart({
             remainingSeconds={remainingSeconds}
             variant={chartTf === '5m' ? 'prediction' : 'candles'}
             tfLabel={chartTf}
+            periodMs={signalPeriodMs}
           />
         ) : (
           <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-xs text-slate-400">

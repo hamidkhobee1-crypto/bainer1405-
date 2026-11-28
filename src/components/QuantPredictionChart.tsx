@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Clock, Crosshair, Layers, Target, TrendingDown, TrendingUp } from 'lucide-react';
 import { AssetConfig, Candle, QuantPrediction } from '../types/trading';
+import { faDigits, faPrice } from '../utils/fa';
 
 interface QuantPredictionChartProps {
   asset: AssetConfig;
@@ -11,6 +12,8 @@ interface QuantPredictionChartProps {
   variant?: 'prediction' | 'candles';
   /** برچسب تایم‌فریم در نوار بالای چارت */
   tfLabel?: string;
+  /** v2.5.0 — پریود کندل برای زمان‌سنج داخل چارت (پیش‌فرض ۵ دقیقه) */
+  periodMs?: number;
 }
 
 function computeBollingerSeries(candles: Candle[], period = 20, mult = 2.2) {
@@ -52,7 +55,8 @@ export function QuantPredictionChart({
   remainingSeconds,
   variant = 'prediction',
   tfLabel = '5m',
-}: QuantPredictionChartProps) {
+  periodMs,
+  }: QuantPredictionChartProps) {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
@@ -167,11 +171,7 @@ export function QuantPredictionChart({
     visibleCandles.length > 0 ? indexToX(visibleCandles.length - 1) : padLeft + plotWidth;
   const projectedCenterX = lastHistX + stepX * 2.15;
 
-  const formatNum = (val: number) =>
-    val.toLocaleString('en-US', {
-      minimumFractionDigits: asset.decimals,
-      maximumFractionDigits: asset.decimals,
-    });
+  const formatNum = (val: number) => faPrice(val, asset.decimals);
 
   const bbUpperPath = visibleBB
     .map((b, i) => `${i === 0 ? 'M' : 'L'} ${indexToX(i).toFixed(1)} ${priceToY(b.upper).toFixed(1)}`)
@@ -197,10 +197,13 @@ export function QuantPredictionChart({
 
   const yTicks = [0, 0.25, 0.5, 0.75, 1].map((t) => minPrice + (maxPrice - minPrice) * t);
 
-  const clampedSecs = Math.max(0, Math.min(299, remainingSeconds));
-  const timerStr = `${String(Math.floor(clampedSecs / 60)).padStart(2, '0')}:${String(
-    clampedSecs % 60
-  ).padStart(2, '0')}`;
+  const totalSecs = Math.max(60, Math.round((periodMs ?? 300_000) / 1000));
+  const clampedSecs = Math.max(0, Math.min(totalSecs - 1, remainingSeconds));
+  const timerStr = faDigits(
+    `${String(Math.floor(clampedSecs / 60)).padStart(2, '0')}:${String(
+      clampedSecs % 60
+    ).padStart(2, '0')}`
+  );
 
   const projColor =
     direction === 'CALL'
@@ -281,10 +284,10 @@ export function QuantPredictionChart({
         {hoveredCandle ? (
           <>
             <span className="text-slate-400">
-              {new Date(hoveredCandle.time).toLocaleTimeString('en-GB', {
+              {faDigits(new Date(hoveredCandle.time).toLocaleTimeString('en-GB', {
                 hour: '2-digit',
                 minute: '2-digit',
-              })}
+              }))}
             </span>
             <span className="text-slate-400">
               O <span className="text-slate-200">{formatNum(hoveredCandle.open)}</span>
@@ -475,10 +478,10 @@ export function QuantPredictionChart({
         {visibleCandles.map((c, idx) => {
           if (idx % 6 !== 0 && idx !== visibleCandles.length - 1) return null;
           const x = indexToX(idx);
-          const timeLabel = new Date(c.time).toLocaleTimeString('en-GB', {
+          const timeLabel = faDigits(new Date(c.time).toLocaleTimeString('en-GB', {
             hour: '2-digit',
             minute: '2-digit',
-          });
+          }));
           return (
             <g key={c.time}>
               <line

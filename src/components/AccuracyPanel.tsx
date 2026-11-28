@@ -3,6 +3,7 @@ import { Activity, ChevronDown, FlaskConical, Gauge, Newspaper, RefreshCw } from
 import type { WalkForwardResult } from '../engine/walkforward';
 import { newsImpactFor } from '../engine/filters';
 import type { AssetConfig, SignalRecord } from '../types/trading';
+import { faDigits } from '../utils/fa';
 import type { CalendarEvent } from '../services/historyApi';
 
 interface AccuracyPanelProps {
@@ -133,7 +134,7 @@ export function AccuracyPanel({
         <div className="flex items-center gap-2">
           {wf && !collapsed && (
             <span dir="ltr" className="font-mono text-xs text-slate-400 tabular-nums">
-              {asset.label} · n={wf.evaluated}
+              {asset.label} · n={faDigits(wf.evaluated)}
             </span>
           )}
           <button
@@ -196,7 +197,7 @@ export function AccuracyPanel({
                         {IMPACT_FA[ev.impact.toLowerCase()] ?? ev.impact}
                       </span>
                       <span dir="ltr" className="font-mono tabular-nums text-slate-500">
-                        {new Date(ev.time).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}
+                        {faDigits(new Date(ev.time).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }))}
                       </span>
                     </span>
                   </div>
@@ -219,36 +220,36 @@ export function AccuracyPanel({
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
                 <StatChip
                   label="نرخ برد Walk-Forward"
-                  value={`${wf.hitRatePct}%`}
+                  value={`${faDigits(wf.hitRatePct)}٪`}
                   tone={wf.hitRatePct >= 55 ? 'good' : wf.hitRatePct >= 50 ? 'warn' : 'bad'}
-                  sub={`${wf.wins} برد / ${wf.losses} باخت`}
+                  sub={`${faDigits(wf.wins)} برد / ${faDigits(wf.losses)} باخت`}
                 />
                 <StatChip
                   label="بازهٔ اطمینان ۹۵٪"
-                  value={`${wf.ciLowPct}–${wf.ciHighPct}%`}
+                  value={`${faDigits(wf.ciLowPct)}–${faDigits(wf.ciHighPct)}٪`}
                   sub="بوت‌استرپ ۱۰۰۰ نمونه"
                 />
                 <StatChip
                   label="میانگین اطمینان اعلامی"
-                  value={`${wf.avgConfidence}%`}
+                  value={`${faDigits(wf.avgConfidence)}٪`}
                   sub="خروجی موتور"
                 />
                 <StatChip
                   label="شکاف کالیبراسیون"
-                  value={`${wf.calibrationGapPct > 0 ? '+' : ''}${wf.calibrationGapPct}`}
+                  value={`${wf.calibrationGapPct > 0 ? '+' : ''}${faDigits(wf.calibrationGapPct)}`}
                   tone={calTone}
                   sub="مثبت = اعتماد بیشتر از واقعیت"
                 />
                 <StatChip
                   label="حداکثر افت سرمایه"
-                  value={`${wf.maxDrawdownUnits} واحد`}
+                  value={`${faDigits(wf.maxDrawdownUnits)} واحد`}
                   tone={wf.maxDrawdownUnits <= 6 ? 'good' : 'warn'}
                   sub="+1 برد / −1 باخت"
                 />
                 <StatChip
                   label="WAIT / ارزیابی"
-                  value={`${wf.waits} / ${wf.evaluated + wf.waits}`}
-                  sub={`پنجرهٔ ${wf.lookback} کندل`}
+                  value={`${faDigits(wf.waits)} / ${faDigits(wf.evaluated + wf.waits)}`}
+                  sub={`پنجرهٔ ${faDigits(wf.lookback)} کندل`}
                 />
               </div>
 
@@ -258,15 +259,15 @@ export function AccuracyPanel({
                     <Activity className="h-3.5 w-3.5 text-emerald-400" />
                     منحنی رشد تجمعی — CALL{' '}
                     <span dir="ltr" className="font-mono tabular-nums">
-                      {wf.callTotal > 0 ? `${Math.round((wf.callWins / wf.callTotal) * 100)}%` : '—'}
+                      {wf.callTotal > 0 ? `${faDigits(Math.round((wf.callWins / wf.callTotal) * 100))}٪` : '—'}
                     </span>
                     {' · PUT '}
                     <span dir="ltr" className="font-mono tabular-nums">
-                      {wf.putTotal > 0 ? `${Math.round((wf.putWins / wf.putTotal) * 100)}%` : '—'}
+                      {wf.putTotal > 0 ? `${faDigits(Math.round((wf.putWins / wf.putTotal) * 100))}٪` : '—'}
                     </span>
                   </span>
                   <span dir="ltr" className="font-mono tabular-nums">
-                    streak ≤{Math.max(wf.longestWinStreak, wf.longestLossStreak)}
+                    streak ≤{faDigits(Math.max(wf.longestWinStreak, wf.longestLossStreak))}
                   </span>
                 </div>
                 <EquityCurve points={wf.equityCurve} />
@@ -274,7 +275,7 @@ export function AccuracyPanel({
 
               {wf.calibrationGapPct > 8 && (
                 <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs text-amber-300">
-                  هشدار کالیبراسیون: اطمینان اعلامی موتور به‌طور میانگین {wf.calibrationGapPct} واحد
+                  هشدار کالیبراسیون: اطمینان اعلامی موتور به‌طور میانگین {faDigits(wf.calibrationGapPct)} واحد
                   بیشتر از نرخ برد واقعی است؛ به اعداد اعتماد نشان‌داده‌شده کمتر تکیه کنید.
                 </div>
               )}
@@ -286,16 +287,16 @@ export function AccuracyPanel({
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="text-slate-300">عملکرد زنده (تاریخچهٔ تسویه‌شده)</span>
               <span dir="ltr" className="font-mono tabular-nums text-slate-400">
-                n={settled.length}
+                n={faDigits(settled.length)}
               </span>
             </div>
             {settled.length > 0 && liveWinRate !== null ? (
               <div className="mt-2">
                 <StatChip
                   label="نرخ برد زنده"
-                  value={`${liveWinRate.toFixed(1)}%`}
+                  value={`${faDigits(liveWinRate.toFixed(1))}٪`}
                   tone={liveWinRate >= 55 ? 'good' : liveWinRate >= 50 ? 'warn' : 'bad'}
-                  sub={`${liveWins} برد / ${settled.length - liveWins} باخت`}
+                  sub={`${faDigits(liveWins)} برد / ${faDigits(settled.length - liveWins)} باخت`}
                 />
               </div>
             ) : (

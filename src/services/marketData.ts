@@ -1,5 +1,12 @@
 import { ASSETS, FIVE_MINUTES_MS } from '../constants/assets';
-import { AssetConfig, AssetId, Candle, MarketDataSource, MarketFeedResult } from '../types/trading';
+import { AssetConfig, AssetId, Candle, MarketDataSource, MarketFeedResult, SignalPeriod } from '../types/trading';
+
+/** پریود → پارامتر هر منبع (v2.5.0: خاکریز ۵m دست‌نخورده؛ ۱۵m اضافه شد) */
+const PERIOD_MS: Record<SignalPeriod, number> = { '5m': FIVE_MINUTES_MS, '15m': 900_000 };
+const TF_PARAMS: Record<SignalPeriod, { binance: string; okx: string; bybit: string; ccAggregate: number; ccBase: 'histominute' | 'histohour' }> = {
+  '5m': { binance: '5m', okx: '5m', bybit: '5', ccAggregate: 5, ccBase: 'histominute' },
+  '15m': { binance: '15m', okx: '15m', bybit: '15', ccAggregate: 15, ccBase: 'histominute' },
+};
 
 function seededRandom(seed: number): number {
   const x = Math.sin(seed * 12.9898 + 78.233) * 43758.5453123;
@@ -71,8 +78,8 @@ export function generateSyntheticCandles(asset: AssetConfig, count = 220): Candl
   return candles;
 }
 
-async function fetchFromServerProxy(asset: AssetConfig): Promise<MarketFeedResult> {
-  const response = await fetch(`/api/klines/${encodeURIComponent(asset.id)}`, {
+async function fetchFromServerProxy(asset: AssetConfig, tf: SignalPeriod): Promise<MarketFeedResult> {
+  const response = await fetch(`/api/klines/${encodeURIComponent(asset.id)}?tf=${tf}`, {
     signal: AbortSignal.timeout(5000),
     headers: { Accept: 'application/json' },
   });
@@ -100,11 +107,12 @@ async function fetchFromServerProxy(asset: AssetConfig): Promise<MarketFeedResul
 
 async function fetchFromBinanceEndpoint(
   baseUrl: string,
-  symbol: string
+  symbol: string,
+  tf: SignalPeriod
 ): Promise<Candle[]> {
   const url = `${baseUrl}/api/v3/klines?symbol=${encodeURIComponent(
     symbol
-  )}&interval=5m&limit=220`;
+  )}&interval=${TF_PARAMS[tf].binance}&limit=220`;
 
   const response = await fetch(url, {
     signal: AbortSignal.timeout(4500),
@@ -130,13 +138,13 @@ async function fetchFromBinanceEndpoint(
   }));
 }
 
-async function fetchFromOkx(asset: AssetConfig): Promise<Candle[]> {
+async function fetchFromOkx(asset: AssetConfig, tf: SignalPeriod): Promise<Candle[]> {
   // OKX منبع پشتیبان پس از بایننس است (در ایران/برخی شبکه‌ها بایننس بلاک است؛
   // مبنای OKX کمی متفاوت است → تسویه با آن «approximate» برچسب می‌خورد)
   const instId = `${asset.binanceSymbol.replace(/USDT$/, '')}-USDT`;
   const url = `https://www.okx.com/api/v5/market/candles?instId=${encodeURIComponent(
     instId
-  )}&bar=5m&limit=220`;
+  )}&bar=${TF_PARAMS[tf].okx}&limit=220`;
 
   const response = await fetch(url, {
     signal: AbortSignal.timeout(4500),
@@ -170,10 +178,10 @@ async function fetchFromOkx(asset: AssetConfig): Promise<Candle[]> {
     .reverse();
 }
 
-async function fetchFromBybit(asset: AssetConfig): Promise<Candle[]> {
+async function fetchFromBybit(asset: AssetConfig, tf: SignalPeriod): Promise<Candle[]> {
   const url = `https://api.bybit.com/v5/market/kline?category=spot&symbol=${encodeURIComponent(
     asset.binanceSymbol
-  )}&interval=5&limit=220`;
+  )}&interval=${TF_PARAMS[tf].bybit}&limit=220`;
 
   const response = await fetch(url, {
     signal: AbortSignal.timeout(4500),
@@ -207,10 +215,11 @@ async function fetchFromBybit(asset: AssetConfig): Promise<Candle[]> {
     .reverse();
 }
 
-async function fetchFromCryptoCompare(asset: AssetConfig): Promise<Candle[]> {
-  const url = `https://min-api.cryptocompare.com/data/v2/histominute?fsym=${encodeURIComponent(
+async function fetchFromCryptoCompare(asset: AssetConfig, tf: SignalPeriod): Promise<Candle[]> {
+  const tfp = TF_PARAMS[tf];
+  const url = `https://min-api.cryptocompare.com/data/v2/${tfp.ccBase}?fsym=${encodeURIComponent(
     asset.ccFsym
-  )}&tsym=${encodeURIComponent(asset.ccTsym)}&limit=60&aggregate=5`;
+  )}&tsym=${encodeURIComponent(asset.ccTsym)}&limit=220&aggregate=${tfp.ccAggregate}`;
 
   const response = await fetch(url, {
     signal: AbortSignal.timeout(4500),
@@ -250,11 +259,15 @@ async function fetchFromCryptoCompare(asset: AssetConfig): Promise<Candle[]> {
   }));
 }
 
-export async function fetchMarketCandles(asset: AssetConfig): Promise<MarketFeedResult> {
+/**
+ * v2.5.0 — خاکریز بازار با پریود اختیاری (۵m پیش‌فرض، ۱۵m برای سیگنال‌دهی ۱۵ دقیقه‌ای).
+ * همهٔ منابع (پروکسی سرور، بایننس، OKX، بای‌بیت، کریپتوکامپر) پارامتر tf را می‌پذیرند.
+ */
+export async function fetchMarketCandles(asset: AssetConfig, tf: SignalPeriod = '5m'): Promise<MarketFeedResult> {
   const fetchedAt = Date.now();
 
   try {
-    return await fetchFromServerProxy(asset);
+    return await fetchFromServerProxy(asset, tf);
   } catch {
     // Fallback to direct client APIs
   }
@@ -262,7 +275,8 @@ export async function fetchMarketCandles(asset: AssetConfig): Promise<MarketFeed
   try {
     const candles = await fetchFromBinanceEndpoint(
       'https://data-api.binance.vision',
-      asset.binanceSymbol
+      asset.binanceSymbol,
+      tf
     );
     return { candles, source: 'binance_vision', fetchedAt };
   } catch {
@@ -272,29 +286,30 @@ export async function fetchMarketCandles(asset: AssetConfig): Promise<MarketFeed
   try {
     const candles = await fetchFromBinanceEndpoint(
       'https://api.binance.com',
-      asset.binanceSymbol
+      asset.binanceSymbol,
+      tf
     );
     return { candles, source: 'binance', fetchedAt };
   } catch {
-    // Try CryptoCompare
+    // Try OKX
   }
 
   try {
-    const candles = await fetchFromOkx(asset);
+    const candles = await fetchFromOkx(asset, tf);
     return { candles, source: 'okx', fetchedAt };
   } catch {
     // Try Bybit
   }
 
   try {
-    const candles = await fetchFromBybit(asset);
+    const candles = await fetchFromBybit(asset, tf);
     return { candles, source: 'bybit', fetchedAt };
   } catch {
     // Try CryptoCompare
   }
 
   try {
-    const candles = await fetchFromCryptoCompare(asset);
+    const candles = await fetchFromCryptoCompare(asset, tf);
     return { candles, source: 'cryptocompare', fetchedAt };
   } catch {
     // Fallback to synthetic
@@ -309,16 +324,18 @@ export async function fetchMarketCandles(asset: AssetConfig): Promise<MarketFeed
 
 export async function fetchExactCandleByOpenTime(
   asset: AssetConfig,
-  openTimeMs: number
+  openTimeMs: number,
+  tf: SignalPeriod = '5m'
 ): Promise<Candle | null> {
   // EURUSD: خوراک یاهو کندل تاریخی دقیق نمی‌دهد؛ از Binance EURUSDT (مبنای نزدیک) استفاده می‌شود.
   // فراخوان باید نتیجهٔ EURUSD را با برچسب approximate بپذیرد.
+  const tfMs = PERIOD_MS[tf];
   for (const baseUrl of ['https://data-api.binance.vision', 'https://api.binance.com']) {
     try {
       const symbol = asset.id === 'EURUSD' ? 'EURUSDT' : asset.binanceSymbol;
       const url = `${baseUrl}/api/v3/klines?symbol=${encodeURIComponent(
         symbol
-      )}&interval=5m&startTime=${openTimeMs}&endTime=${openTimeMs + FIVE_MINUTES_MS - 1}&limit=2`;
+      )}&interval=${TF_PARAMS[tf].binance}&startTime=${openTimeMs}&endTime=${openTimeMs + tfMs - 1}&limit=2`;
       const res = await fetch(url, {
         signal: AbortSignal.timeout(4000),
         headers: { Accept: 'application/json' },
@@ -326,7 +343,7 @@ export async function fetchExactCandleByOpenTime(
       if (!res.ok) continue;
       const raw = (await res.json()) as Array<[number, string, string, string, string, string]>;
       if (!Array.isArray(raw) || raw.length === 0) continue;
-      const match = raw.find((row) => Math.abs(Number(row[0]) - openTimeMs) < 60_000);
+      const match = raw.find((row) => Math.abs(Number(row[0]) - openTimeMs) < tfMs / 2);
       if (!match) continue;
       return {
         time: Number(match[0]),

@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker — پورت API سرور (server.ts) برای Workers + Assets — v2.4.0
+ * Cloudflare Worker — پورت API سرور (server.ts) برای Workers + Assets — v2.5.0
  *
  * مسیرها:
  *   GET  /api/health                       سلامت + نسخه (+ Turso available)
@@ -45,7 +45,7 @@ const BINANCE_SYMBOLS: Record<string, string> = {
   NEARUSDT: 'NEARUSDT',
   UNIUSDT: 'UNIUSDT',
   APTUSDT: 'APTUSDT',
-  // v2.4.0 — ۲۰ ارز دیجیتال جدید (سنگ‌زنی کامل با constants/assets.ts)
+  // v2.4.0 — ۲۰ ارز دیجیتال جدید (سنگ‌زنی کامل با constants/assets.ts) · v2.5.0 — پریود ۱۵m در مسیر /api/klines
   ATOMUSDT: 'ATOMUSDT',
   ETCUSDT: 'ETCUSDT',
   FILUSDT: 'FILUSDT',
@@ -491,7 +491,7 @@ async function fetchNewsCalendar(env: Env, ctx?: ExecutionContext): Promise<News
   for (const url of NEWS_SOURCES) {
     try {
       const res = await fetch(url, {
-        headers: { Accept: 'application/json', 'User-Agent': 'QuantOracle/2.4.0' },
+        headers: { Accept: 'application/json', 'User-Agent': 'QuantOracle/2.5.0' },
         signal: AbortSignal.timeout(6000),
       });
       newsDiag.push(`${new URL(url).host}:${res.status}`);
@@ -792,7 +792,7 @@ const worker: Handler = {
       return json({
         ok: true,
         service: 'quant-oracle',
-        version: '2.4.0',
+        version: '2.5.0',
         db: db.available,
         gates: [
           'circuit-breaker', 'news-blocker', 'news-impact', 'btc-shock', 'mtf-ema50-200',

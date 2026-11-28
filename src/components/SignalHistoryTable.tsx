@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { ASSET_MAP } from '../constants/assets';
 import { SignalRecord } from '../types/trading';
+import { faDigits, faPrice } from '../utils/fa';
 
 interface SignalHistoryTableProps {
   signals: SignalRecord[];
@@ -52,19 +53,19 @@ export function SignalHistoryTable({
 
           {signals.length > 0 && (
             <div className="flex items-center gap-2 text-xs text-slate-400 tabular-nums">
-              <span className="text-emerald-400">{winCount} برنده</span>
+              <span className="text-emerald-400">{faDigits(winCount)} برنده</span>
               <span aria-hidden="true">·</span>
-              <span className="text-rose-400">{lossCount} بازنده</span>
+              <span className="text-rose-400">{faDigits(lossCount)} بازنده</span>
               {tieCount > 0 && (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span className="text-slate-400">{tieCount} برابر</span>
+                  <span className="text-slate-400">{faDigits(tieCount)} برابر</span>
                 </>
               )}
               {pendingCount > 0 && (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span className="text-amber-400">{pendingCount} در جریان</span>
+                  <span className="text-amber-400">{faDigits(pendingCount)} در جریان</span>
                 </>
               )}
             </div>
@@ -104,8 +105,8 @@ export function SignalHistoryTable({
         <div className="border-t border-[#1E293B]">
           {signals.length === 0 ? (
             <div className="px-6 py-7 text-center text-xs text-slate-500">
-              هنوز سیگنالی ثبت نشده است؛ سیگنال‌های تاییدشده پس از پایان کندل ۵ دقیقه‌ای به‌صورت
-              خودکار تسویه می‌شوند.
+              هنوز سیگنالی ثبت نشده است؛ سیگنال‌های تاییدشده پس از پایان کندل هدف (۵ یا ۱۵ دقیقه‌ای)
+              به‌صورت خودکار تسویه می‌شوند.
             </div>
           ) : (
             <div className="max-h-72 overflow-x-auto overflow-y-auto">
@@ -127,16 +128,11 @@ export function SignalHistoryTable({
                     const secsLeft = Math.max(0, Math.ceil((sig.candleCloseTime - nowMs) / 1000));
                     const minsLeft = Math.floor(secsLeft / 60);
                     const remSecs = secsLeft % 60;
-                    const etaStr = `${String(minsLeft).padStart(2, '0')}:${String(remSecs).padStart(
-                      2,
-                      '0'
-                    )}`;
+                    const etaStr = faDigits(
+                      `${String(minsLeft).padStart(2, '0')}:${String(remSecs).padStart(2, '0')}`
+                    );
 
-                    const fmtPrice = (value: number) =>
-                      value.toLocaleString('en-US', {
-                        minimumFractionDigits: sig.decimals,
-                        maximumFractionDigits: sig.decimals,
-                      });
+                    const fmtPrice = (value: number) => faPrice(value, sig.decimals);
                     const entryStr = fmtPrice(sig.entryPrice);
                     const closeStr =
                       sig.closePrice !== undefined ? fmtPrice(sig.closePrice) : null;
@@ -180,10 +176,18 @@ export function SignalHistoryTable({
                             )}
                             <span>{isCall ? 'صعودی' : 'نزولی'}</span>
                           </span>
+                          {(sig.tf ?? '5m') === '15m' && (
+                            <span
+                              title="سیگنال پریود ۱۵ دقیقه‌ای"
+                              className="mr-1 rounded border border-sky-500/40 bg-sky-500/10 px-1 py-px text-[9px] font-semibold text-sky-300"
+                            >
+                              ۱۵m
+                            </span>
+                          )}
                         </td>
 
-                        <td dir="ltr" className="px-4 py-2.5 text-right font-mono text-slate-300 tabular-nums">
-                          {sig.confidence}%
+                        <td className="px-4 py-2.5 text-right font-mono text-slate-300 tabular-nums">
+                          {faDigits(sig.confidence)}٪
                         </td>
 
                         <td

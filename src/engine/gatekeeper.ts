@@ -70,6 +70,8 @@ export interface CvdSnapshot {
 export interface DecisionContext {
   candles5m: Candle[];
   source?: MarketDataSource;
+  /** v2.5.0 — پریود اصلی تصمیم: «5m» پیش‌فرض؛ «15m» یعنی موتور روی کندل ۱۵ دقیقه‌ای تصمیم می‌گیرد */
+  primaryTf?: '5m' | '15m';
   candles1m?: Candle[];
   candles15m?: Candle[];
   candles1h?: Candle[];
@@ -88,6 +90,8 @@ export interface DecisionOutcome extends QuantPrediction {
   gateNotes: string[];
   entryZone: { low: number; high: number };
   overlapScore: number; // امتیاز هم‌پوشانی شرایط موتور (مبنای عدم معامله)
+  /** v2.5.0 — پریود فعالی که این تصمیم روی آن صادر شد */
+  tf: '5m' | '15m';
   dynamicBonus: number;
   realWinRate?: number;
   backtestSamples?: number;
@@ -111,7 +115,15 @@ export function runDecision(
   isOfficialTrigger: boolean
 ): DecisionOutcome {
   const nowMs = ctx.nowMs ?? Date.now();
-  const base = runQuantEngine(asset, ctx.candles5m, ctx.source ?? 'binance', isOfficialTrigger);
+  // v2.5.0 — سری اصلی تصمیم: در پریود ۱۵m، موتور روی کندل ۱۵ دقیقه‌ای تصمیم می‌گیرد
+  // (نیازمند ≥۲۰۰ کندل برای EMA200)؛ گیت‌های کندل‌محور هم روی همان سری ارزیابی می‌شوند.
+  const primary =
+    ctx.primaryTf === '15m' && ctx.candles15m && ctx.candles15m.length >= 200
+      ? ctx.candles15m
+      : ctx.candles5m;
+  const primaryTf: '5m' | '15m' =
+    ctx.primaryTf === '15m' && primary === ctx.candles15m ? '15m' : '5m';
+  const base = runQuantEngine(asset, primary, ctx.source ?? 'binance', isOfficialTrigger);
   const blocks: string[] = [];
   const notes: string[] = [];
 
@@ -135,6 +147,10 @@ export function runDecision(
     pushBlock(blocks, newsImpact.note);
   } else if (newsImpact.level !== 'none') {
     notes.push(newsImpact.note);
+  }
+
+  if (primaryTf === '15m') {
+    notes.push('پریود سیگنال: ۱۵ دقیقه — موتور روی کندل ۱۵m تصمیم گرفت و گیت‌های کندل‌محور با آستانهٔ ۱۵m مقیاس شدند');
   }
 
   const candidateDir =
@@ -175,28 +191,33 @@ export function runDecision(
     notes.push(mtf.note);
   }
 
-  // 4) چاپینس
-  if (isChoppyMarket(ctx.candles5m)) {
+  // 4) چاپینس — v2.5.0: روی سری اصلی (۵m یا ۱۵m)
+  if (isChoppyMarket(primary)) {
     pushBlock(blocks, 'شاخص Choppiness بالای 61.8 — بازار رنج و در حال شکار استاپ (لغو همهٔ سیگنال‌ها)');
   }
 
   // 5) ADX
-  const adx = averageDirectionalIndex(ctx.candles5m);
+  const adx = averageDirectionalIndex(primary);
   if (adx !== null && adx < ADX_DEAD_THRESHOLD) {
     pushBlock(blocks, `ADX خنثی (${adx.toFixed(1)} < ${ADX_DEAD_THRESHOLD}) — بازار بدون روند قابل معامله`);
   }
 
   // 6) سایه به بدنه
-  if (wickToBodyExcessive(ctx.candles5m)) {
+  if (wickToBodyExcessive(primary)) {
     pushBlock(blocks, 'نسبت سایه به بدنه در ۳ کندل اخیر بیش از ۲ برابر — بی‌ثباتی شدید قیمت');
   }
 
-  // 7) ATR gate
-  const atrV = atrGateVerdict(ctx.candles5m);
+  // 7) ATR gate — آستانه‌ها با پریود مقیاس می‌شوند (√۳ برای ۱۵m)
+  const atrV = atrGateVerdict(primary, primaryTf);
   if (atrV === 'dead') {
     pushBlock(blocks, 'دروازهٔ ATR: بازار مرده (کندل‌های بسیار کوچک) — اسپرد و ریسک نامتوازن');
   } else if (atrV === 'explosive') {
-    pushBlock(blocks, 'دروازهٔ ATR: نوسان انفجاری — خارج از ظرفیت پیش‌بینی ۵ دقیقه‌ای');
+    pushBlock(
+      blocks,
+      primaryTf === '15m'
+        ? 'دروازهٔ ATR: نوسان انفجاری — خارج از ظرفیت پیش‌بینی ۱۵ دقیقه‌ای'
+        : 'دروازهٔ ATR: نوسان انفجاری — خارج از ظرفیت پیش‌بینی ۵ دقیقه‌ای'
+    );
   }
 
   // وزن پویا + رأی تایم‌فریم‌ها − جریمهٔ خبر، روی امتیاز اطمینان موتور
@@ -277,6 +298,7 @@ export function runDecision(
     confidence: confidenceForDisplay,
     direction: finalDirection,
     finalDirection,
+    tf: primaryTf,
     gateBlocks: blocks,
     gateNotes: notes.slice(0, 6),
     entryZone: zone,
@@ -333,7 +355,7 @@ export interface BacktestResult {
 export function backtestStrategy(
   asset: AssetConfig,
   candles: Candle[],
-  opts: { candles?: number; source?: MarketDataSource } = {}
+  opts: { candles?: number; source?: MarketDataSource; tf?: '5m' | '15m' } = {}
 ): BacktestResult {
   const N = opts.candles ?? 100;
   const stats: LayerStatsMap = {};
@@ -353,7 +375,7 @@ export function backtestStrategy(
     const adx = averageDirectionalIndex(slice);
     if (adx !== null && adx < ADX_DEAD_THRESHOLD) { evaluated++; continue; }
     if (wickToBodyExcessive(slice)) { evaluated++; continue; }
-    if (atrGateVerdict(slice) !== 'ok') { evaluated++; continue; }
+    if (atrGateVerdict(slice, opts.tf ?? '5m') !== 'ok') { evaluated++; continue; }
     const overlapScore = Math.max(base.callScore, base.putScore);
     if (overlapScore < NO_TRADE_SCORE) { evaluated++; continue; }
 

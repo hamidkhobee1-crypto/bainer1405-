@@ -1,4 +1,6 @@
-import { Activity, Clock, Cloud, CloudOff, TrendingUp, Volume2, VolumeX, Wifi } from 'lucide-react';
+import { Clock, Cloud, CloudOff, TrendingUp, Volume2, VolumeX, Wifi } from 'lucide-react';
+import { GoldenLogo } from './GoldenLogo';
+import { faDigits, faPercent } from '../utils/fa';
 
 /**
  * Header — تک‌خطی (v2.1.2)
@@ -58,16 +60,14 @@ export function Header({
 
   return (
     <header className="border-b border-[#1E293B] bg-[#090D16]/90 backdrop-blur-md">
-      {/* h-14 + flex-nowrap = تضمین یک خط */}
-      <div className="mx-auto flex h-14 max-w-[1440px] flex-nowrap items-center gap-3 px-4 sm:px-6">
+      {/* h-[55px] (فیبوناچی/نسبت طلایی) + flex-nowrap = تضمین یک خط */}
+      <div className="mx-auto flex h-[55px] max-w-[1440px] flex-nowrap items-center gap-3 px-4 sm:px-6">
         {/* برند — همیشه کامل ولی کوتاه */}
         <div className="flex shrink-0 items-center gap-2.5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
-            <Activity className="h-4 w-4" />
-          </div>
+          <GoldenLogo className="h-[31px] w-[50px] shrink-0" />
           <h1 className="whitespace-nowrap text-base font-bold tracking-tight text-slate-100">اوراکل کوانت</h1>
           <span className="hidden whitespace-nowrap rounded-md border border-[#1E293B] bg-[#111827]/80 px-2 py-0.5 text-[11px] font-medium text-slate-400 md:inline">
-            پیش‌بینی ۵ دقیقه‌ای
+            پیش‌بینی ۵/۱۵ دقیقه‌ای
           </span>
         </div>
 
@@ -84,8 +84,8 @@ export function Header({
             <span className={wsConnected ? 'font-medium text-emerald-400' : 'font-medium text-amber-400'}>
               {wsConnected ? 'زنده' : 'همگام‌سازی'}
             </span>
-            <span dir="ltr" className={`font-mono font-medium tabular-nums ${latencyColor}`}>
-              {streamLatencyMs === null ? '—' : `${streamLatencyMs}ms`}
+            <span className={`font-medium tabular-nums ${latencyColor}`}>
+              {streamLatencyMs === null ? '—' : `${faDigits(streamLatencyMs)}ms`}
             </span>
           </div>
 
@@ -93,7 +93,7 @@ export function Header({
           <div
             title={
               cloudAvailable
-                ? `تاریخچهٔ سروری Turso فعال${serverSettled > 0 ? ` — ${serverSettled} معاملهٔ تسویه‌شده${serverWinRate !== null ? ` · نرخ برد ${serverWinRate.toFixed(1)}٪` : ''}` : ''}`
+                ? `تاریخچهٔ سروری Turso فعال${serverSettled > 0 ? ` — ${faDigits(serverSettled)} معاملهٔ تسویه‌شده${serverWinRate !== null ? ` · نرخ برد ${faPercent(serverWinRate)}` : ''}` : ''}`
                 : 'ذخیرهٔ محلی (دیتابیس سروری در دسترس نیست)'
             }
             className={`${CHIP} hidden md:flex`}
@@ -121,7 +121,7 @@ export function Header({
 
           {/* نرخ برد — فقط یک‌جا (≥ lg) */}
           <div
-            title={`${effSrc}${effCnt > 0 ? ` — ${effCnt} معاملهٔ تسویه‌شده` : ' — هنوز معامله‌ای تسویه نشده'}`}
+            title={`${effSrc}${effCnt > 0 ? ` — ${faDigits(effCnt)} معاملهٔ تسویه‌شده` : ' — هنوز معامله‌ای تسویه نشده'}`}
             className={`${CHIP} hidden lg:flex`}
           >
             <TrendingUp
@@ -129,10 +129,10 @@ export function Header({
                 effWr === null ? 'text-slate-500' : effWr >= 60 ? 'text-emerald-400' : effWr >= 50 ? 'text-amber-400' : 'text-rose-400'
               }`}
             />
-            <span dir="ltr" className={`font-mono font-semibold tabular-nums ${wrColor}`}>
-              {effWr === null ? '—' : `${effWr.toFixed(1)}%`}
+            <span className={`font-semibold tabular-nums ${wrColor}`}>
+              {effWr === null ? '—' : faPercent(effWr)}
             </span>
-            {effCnt > 0 && <span className="text-slate-500 tabular-nums">({effCnt})</span>}
+            {effCnt > 0 && <span className="text-slate-500 tabular-nums">({faDigits(effCnt)})</span>}
           </div>
 
           {/* صدا — فقط آیکنی با tooltip */}

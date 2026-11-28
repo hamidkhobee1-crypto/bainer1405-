@@ -13,7 +13,8 @@ import {
   TrendingUp,
   XCircle,
 } from 'lucide-react';
-import { AssetConfig, Candle, MarketDataSource } from '../types/trading';
+import { AssetConfig, Candle, MarketDataSource, SignalPeriod } from '../types/trading';
+import { faDigits, faPrice } from '../utils/fa';
 import type { DecisionOutcome } from '../engine/gatekeeper';
 import type { BacktestResult } from '../engine/gatekeeper';
 import { brokerDeviationTooWide, isPriceInZone } from '../engine/filters';
@@ -25,6 +26,7 @@ interface SignalCardProps {
   liveCandle?: Candle;
   loading: boolean;
   backtest?: BacktestResult;
+  signalTf?: SignalPeriod;
   onManualAnalyze: () => void;
   onRecordSignal: (prediction: DecisionOutcome) => void;
 }
@@ -47,6 +49,7 @@ export function SignalCard({
   liveCandle,
   loading,
   backtest,
+  signalTf,
   onManualAnalyze,
   onRecordSignal,
 }: SignalCardProps) {
@@ -92,11 +95,10 @@ export function SignalCard({
     ? 'bg-rose-500'
     : 'bg-amber-500';
 
-  const formatNum = (val: number) =>
-    val.toLocaleString('en-US', {
-      minimumFractionDigits: asset.decimals,
-      maximumFractionDigits: asset.decimals,
-    });
+  // v2.5.0 — همهٔ اعداد نمایشی فارسی‌اند (فقط لایهٔ نمایش؛ محاسبات دست‌نخورده)
+  const formatNum = (val: number) => faPrice(val, asset.decimals);
+  const tf: SignalPeriod = prediction.tf ?? signalTf ?? '5m';
+  const periodFa = tf === '15m' ? '۱۵ دقیقه' : '۵ دقیقه';
 
   const displayPrice = livePrice ?? prediction.entryPrice;
   const c = liveCandle ?? prediction.latestCandle;
@@ -118,6 +120,16 @@ export function SignalCard({
               }
             >
               {SOURCE_LABELS[prediction.source]}
+            </span>
+            <span
+              title="پریود سیگنال — موتور روی این کندل تصمیم می‌گیرد"
+              className={`rounded-md border px-1.5 py-px text-[10px] font-semibold ${
+                tf === '15m'
+                  ? 'border-sky-500/40 bg-sky-500/10 text-sky-300'
+                  : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+              }`}
+            >
+              {periodFa}
             </span>
           </div>
           <span className="inline-flex items-center gap-1 text-[11px] text-slate-300">
@@ -148,7 +160,7 @@ export function SignalCard({
             </div>
 
             <div>
-              <div className="text-xs text-slate-400">سیگنال کندل بعدی (۵ دقیقه)</div>
+              <div className="text-xs text-slate-400">سیگنال کندل بعدی ({periodFa})</div>
               <div
                 dir="ltr"
                 className={`mt-0.5 font-mono text-3xl font-extrabold tracking-tight ${directionColor}`}
@@ -164,8 +176,8 @@ export function SignalCard({
               dir="ltr"
               className={`mt-0.5 font-mono text-2xl font-bold tabular-nums ${directionColor}`}
             >
-              {prediction.overlapScore}
-              <span className="text-sm text-slate-500">/100</span>
+              {faDigits(prediction.overlapScore)}
+              <span className="text-sm text-slate-500">/۱۰۰</span>
             </div>
             {prediction.overlapScore < 80 && (
               <div className="mt-0.5 text-[10px] text-amber-400">در انتظار شرایط مناسب (حد نصاب ۸۰)</div>
@@ -190,10 +202,10 @@ export function SignalCard({
                     : 'text-rose-400'
                 }`}
               >
-                {backtest.winRate.toFixed(1)}%
+                {faDigits(backtest.winRate.toFixed(1))}٪
               </span>
               <span className="ml-1.5 text-[10px] text-slate-500">
-                {backtest.samples} کندل ({backtest.wins}W/{backtest.losses}L)
+                {faDigits(backtest.samples)} کندل ({faDigits(backtest.wins)}ب / {faDigits(backtest.losses)}خ)
               </span>
             </div>
           ) : (
@@ -206,7 +218,7 @@ export function SignalCard({
           <div className="mb-1.5 flex items-center justify-between text-[11px] text-slate-400">
             <span>آستانه مجاز ورود: ۶۸٪</span>
             <span dir="ltr" className="font-mono tabular-nums">
-              CALL {prediction.callScore}pt / PUT {prediction.putScore}pt
+              CALL {faDigits(prediction.callScore)}pt / PUT {faDigits(prediction.putScore)}pt
             </span>
           </div>
           <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
@@ -444,7 +456,7 @@ export function SignalCard({
               dir="ltr"
               className="shrink-0 rounded-md border border-[#1E293B] bg-[#111827]/80 px-1.5 py-0.5 font-mono text-[10px] text-slate-400 tabular-nums"
             >
-              {prediction.reasons.length}
+              {faDigits(prediction.reasons.length)}
             </span>
           </button>
           <div

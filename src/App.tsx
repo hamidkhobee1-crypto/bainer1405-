@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Radar, ShieldAlert, TrendingDown, TrendingUp } from 'lucide-react';
+import { AlertTriangle, Radar, ShieldAlert, TrendingDown, TrendingUp, X } from 'lucide-react';
 import { AccuracyPanel } from './components/AccuracyPanel';
 import { AssetTabs } from './components/AssetTabs';
 import { CountdownTimer } from './components/CountdownTimer';
@@ -55,13 +55,43 @@ import {
   Candle,
   MarketDataSource,
   QuantPrediction,
+  SignalPeriod,
   SignalRecord,
   TickerSnapshot,
 } from './types/trading';
 import { playSignalChime, unlockAudioContext } from './utils/audio';
+import { faDigits } from './utils/fa';
 
 const STORAGE_SIGNALS_KEY = 'quant_oracle_signals_v1';
 const STORAGE_SOUND_KEY = 'quant_oracle_sound_v1';
+const STORAGE_TF_KEY = 'quant_oracle_signal_tf_v1';
+const STORAGE_OTC_KEY = 'quant_oracle_otc_day_v1';
+const FIFTEEN_MINUTES_MS = 900_000;
+
+function periodMsOf(tf: SignalPeriod): number {
+  return tf === '15m' ? FIFTEEN_MINUTES_MS : FIVE_MINUTES_MS;
+}
+
+function loadStoredSignalTf(): SignalPeriod {
+  try {
+    return localStorage.getItem(STORAGE_TF_KEY) === '15m' ? '15m' : '5m';
+  } catch {
+    return '5m';
+  }
+}
+
+/** OTC هشدار هر روز یک بار نشان داده می‌شود؛ کاربر می‌تواند حذفش کند (v2.5.0) */
+function loadOtcDismissedDay(): string | null {
+  try {
+    return localStorage.getItem(STORAGE_OTC_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function dayKeyOf(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 10);
+}
 
 function loadLayerStats(assetId: AssetId): LayerStatsMap {
   try {
@@ -183,8 +213,8 @@ function loadStoredSound(): boolean {
   }
 }
 
-function getRemainingSeconds(nowMs: number): number {
-  const candleEnd = (Math.floor(nowMs / FIVE_MINUTES_MS) + 1) * FIVE_MINUTES_MS;
+function getRemainingSeconds(nowMs: number, periodMs: number = FIVE_MINUTES_MS): number {
+  const candleEnd = (Math.floor(nowMs / periodMs) + 1) * periodMs;
   return Math.max(0, Math.floor((candleEnd - nowMs) / 1000));
 }
 
@@ -200,7 +230,7 @@ export default function App() {
   const [wsConnected, setWsConnected] = useState<boolean>(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [remainingSeconds, setRemainingSeconds] = useState<number>(() =>
-    getRemainingSeconds(Date.now())
+    getRemainingSeconds(Date.now(), periodMsOf(loadStoredSignalTf()))
   );
   const [lastAutoTriggerAt, setLastAutoTriggerAt] = useState<number | null>(null);
   const [sessionState, setSessionState] = useState(() => getSessionStatus(new Date()));
@@ -213,6 +243,9 @@ export default function App() {
   const [wfRunning, setWfRunning] = useState<boolean>(false);
   // v2.3.0 — کندل‌های تایم‌فریم بالاتر (۱m/۱۵m/۱h) برای نمایش چارت؛ جهتشان از قبل در موتور لحاظ می‌شود
   const [htfByAsset, setHtfByAsset] = useState<Partial<Record<AssetId, HigherTimeframes>>>({});
+  // v2.5.0 — پریود سیگنال: موتور روی کندل ۵m یا ۱۵m تصمیم می‌گیرد (درخواست: «اسکن برای ۱۵ دقیقه هم اعمال شود»)
+  const [signalTf, setSignalTf] = useState<SignalPeriod>(loadStoredSignalTf);
+  const [otcDismissedDay, setOtcDismissedDay] = useState<string | null>(loadOtcDismissedDay);
 
   const newsEventsRef = useRef<CalendarEvent[] | undefined>(undefined);
   const streamLatencyRef = useRef<number | null>(null);
@@ -233,6 +266,7 @@ export default function App() {
   const soundEnabledRef = useRef<boolean>(soundEnabled);
   const remainingSecRef = useRef<number>(remainingSeconds);
   const scanningRef = useRef<boolean>(scanningAll);
+  const signalTfRef = useRef<SignalPeriod>(signalTf);
 
   useEffect(() => {
     selectedAssetRef.current = selectedAssetId;
@@ -241,6 +275,15 @@ export default function App() {
   useEffect(() => {
     scanningRef.current = scanningAll;
   }, [scanningAll]);
+
+  useEffect(() => {
+    signalTfRef.current = signalTf;
+    try {
+      localStorage.setItem(STORAGE_TF_KEY, signalTf);
+    } catch {
+      // Ignore
+    }
+  }, [signalTf]);
 
   useEffect(() => {
     signalsRef.current = signals;
@@ -286,15 +329,19 @@ export default function App() {
       // ترمز اضطراری: ۳ باخت متوالی روی این دارایی → صدور مسدود (فقط سیگنال رسمی)
       if (isOfficial && breakerState(signalsRef.current, asset.id, now).active) return;
 
-      const currentCandleStart = Math.floor(now / FIVE_MINUTES_MS) * FIVE_MINUTES_MS;
-      const currentCandleClose = currentCandleStart + FIVE_MINUTES_MS;
+      // v2.5.0 — پریود سیگنال از خروجی موتور (۵m یا ۱۵m)
+      const predTf = (pred as { tf?: SignalPeriod }).tf;
+      const tf: SignalPeriod = predTf ?? signalTfRef.current ?? '5m';
+      const pMs = periodMsOf(tf);
+      const currentCandleStart = Math.floor(now / pMs) * pMs;
+      const currentCandleClose = currentCandleStart + pMs;
       const secsLeftInCurrent = Math.max(0, Math.floor((currentCandleClose - now) / 1000));
 
-      // Official :05 trigger (or manual entry in the last 60s) targets the NEXT 5m candle.
+      // Official :05 trigger (or manual entry in the last 60s) targets the NEXT candle.
       const targetNextCandle = isOfficial || secsLeftInCurrent <= 60;
       const targetOpenTime =
         officialTargetOpenTime ?? (targetNextCandle ? currentCandleClose : currentCandleStart);
-      const targetCloseTime = targetOpenTime + FIVE_MINUTES_MS;
+      const targetCloseTime = targetOpenTime + pMs;
 
       // Always capture the freshest live market price instead of potentially stale REST entryPrice
       const liveTicker = tickersRef.current[pred.assetId];
@@ -323,6 +370,7 @@ export default function App() {
         status: 'PENDING',
         reasons: pred.reasons,
         decimals: asset.decimals,
+        tf,
       };
 
       // Mid-candle manual entries stay locked at the exact click price
@@ -336,16 +384,17 @@ export default function App() {
   );
 
   /** بک‌تست استراتژی روی کندل‌های بسته‌شدهٔ اخیر — غیرمسدودکننده، با کش هر کندل */
-  const runBacktestForAsset = useCallback(async (assetId: AssetId, candles: Candle[]) => {
+  const runBacktestForAsset = useCallback(
+    async (assetId: AssetId, candles: Candle[], tf: SignalPeriod = '5m') => {
     if (candles.length < 230) return;
-    const key = Math.floor(Date.now() / FIVE_MINUTES_MS);
+    const key = Math.floor(Date.now() / periodMsOf(tf));
     const cached = backtestCacheRef.current.get(assetId);
     if (cached && cached.key === key) {
       setBacktestInfo((prev) => ({ ...prev, [assetId]: cached.result }));
       return;
     }
     try {
-      const result = backtestStrategy(ASSET_MAP[assetId], candles, { candles: 100 });
+      const result = backtestStrategy(ASSET_MAP[assetId], candles, { candles: 100, tf });
       backtestCacheRef.current.set(assetId, { key, result });
       setBacktestInfo((prev) => ({ ...prev, [assetId]: result }));
       if (result.samples >= 10) {
@@ -354,7 +403,9 @@ export default function App() {
     } catch {
       // بک‌تست هرگز نباید جریان اصلی را بشکند
     }
-  }, []);
+    },
+    []
+  );
 
   /** اعتبارسنجی آماری Walk-Forward — غیرمسدودکننده، با کش هر کندل (v2.2.0) */
   const runWalkForwardForAsset = useCallback(async (assetId: AssetId, candles: Candle[]) => {
@@ -487,6 +538,7 @@ export default function App() {
         const outcome = runDecision(asset, {
           candles5m: effectiveCandles,
           source: feed.source,
+          primaryTf: signalTfRef.current,
           candles1m: htf.candles1m,
           candles15m: htf.candles15m,
           candles1h: htf.candles1h,
@@ -508,9 +560,16 @@ export default function App() {
         setPredictions((prev) => ({ ...prev, [assetId]: outcome }));
 
         // بک‌تست + اعتبارسنجی Walk-Forward فقط برای دارایی انتخابی (غیرمسدودکننده)
-        if (assetId === selectedAssetRef.current && feed.candles.length >= 230) {
-          void runBacktestForAsset(assetId, feed.candles);
-          void runWalkForwardForAsset(assetId, feed.candles);
+        // v2.5.0 — در پریود ۱۵m، بک‌تست روی کندل‌های ۱۵m اجرا می‌شود
+        if (assetId === selectedAssetRef.current) {
+          const btCandles =
+            signalTfRef.current === '15m' && htf.candles15m && htf.candles15m.length >= 230
+              ? htf.candles15m
+              : feed.candles;
+          if (btCandles.length >= 230) {
+            void runBacktestForAsset(assetId, btCandles, signalTfRef.current);
+            void runWalkForwardForAsset(assetId, btCandles);
+          }
         }
 
         if (isOfficialTrigger && autoRecord) {
@@ -535,8 +594,9 @@ export default function App() {
       setLoading(true);
       setScanningAll(true);
       const scannedMap: Partial<Record<AssetId, DecisionOutcome>> = {};
-      // هدف کندل رسمی از لحظهٔ تریگر ثابت می‌شود (تریگر در 00:05 — ورود دقیقاً روی کندل جدید)
-      const officialTargetOpenTime = Math.ceil(Date.now() / FIVE_MINUTES_MS) * FIVE_MINUTES_MS;
+      // هدف کندل رسمی از لحظهٔ تریگر ثابت می‌شود (تریگر در ثانیهٔ ۰۵ — ورود دقیقاً روی کندل جدید)
+      const officialTargetOpenTime =
+        Math.ceil(Date.now() / periodMsOf(signalTfRef.current)) * periodMsOf(signalTfRef.current);
 
       try {
         // Prioritize active asset first so main chart hydrates immediately, then batch remaining assets
@@ -601,7 +661,8 @@ export default function App() {
               source: undefined as MarketDataSource | undefined,
             };
           try {
-            const feed = await fetchMarketCandles(asset);
+            const sigTf = readyToSettle.find((x) => x.assetId === id)?.tf ?? '5m';
+            const feed = await fetchMarketCandles(asset, sigTf);
             for (let i = 0; i < feed.candles.length - 1; i++) {
               const c = feed.candles[i];
               closedKlinesRef.current[`${id}:${c.time}`] = c;
@@ -636,7 +697,7 @@ export default function App() {
           if (!found) {
             const asset = ASSET_MAP[sig.assetId];
             if (asset) {
-              const fetched = await fetchExactCandleByOpenTime(asset, sig.candleOpenTime);
+              const fetched = await fetchExactCandleByOpenTime(asset, sig.candleOpenTime, sig.tf ?? '5m');
               if (fetched) {
                 if (sig.assetId === 'EURUSD') {
                   // EURUSDT بایننس در برابر ورودِ یاهو مبنا دارد → تسویه با برچسب تقریبی
@@ -896,21 +957,24 @@ export default function App() {
     const tick = () => {
       const current = Date.now();
       setNowMs(current);
-      const rem = getRemainingSeconds(current);
+      const pMs = periodMsOf(signalTfRef.current);
+      const rem = getRemainingSeconds(current, pMs);
       setRemainingSeconds(rem);
       remainingSecRef.current = rem;
 
       const remMins = Math.floor(rem / 60);
       const secs = rem % 60;
       const currentBucket = Math.floor(current / FIVE_MINUTES_MS);
+      const currentPeriodBucket = Math.floor(current / pMs);
 
       if (secs % 30 === 0) {
         setSessionState(getSessionStatus(new Date(current)));
       }
 
       // Auto-trigger engine strictly at remMins === 0 && secs === 5 (ورود دقیقاً روی کندل جدید)
-      if (remMins === 0 && secs === 5 && triggeredBucketRef.current !== currentBucket) {
-        triggeredBucketRef.current = currentBucket;
+      // v2.5.0 — در پریود ۱۵m، تریگر رسمی در ثانیهٔ ۰۵ِ کندل ۱۵ دقیقه‌ای رخ می‌دهد
+      if (remMins === 0 && secs === 5 && triggeredBucketRef.current !== currentPeriodBucket) {
+        triggeredBucketRef.current = currentPeriodBucket;
         scanAllAssets(true);
       }
 
@@ -931,10 +995,14 @@ export default function App() {
           scanAllAssets(false);
           // بک‌تست و Walk-Forward تازهٔ دارایی انتخابی روی کندل بسته‌شدهٔ جدید
           const sel = selectedAssetRef.current;
-          const selCandles = candlesCacheRef.current[sel];
-          if (selCandles && selCandles.length >= 230) {
-            void runBacktestForAsset(sel, selCandles);
-            void runWalkForwardForAsset(sel, selCandles);
+          const htfSel = htfByAsset[sel];
+          const btCandles =
+            signalTfRef.current === '15m' && htfSel?.candles15m && htfSel.candles15m.length >= 230
+              ? htfSel.candles15m
+              : candlesCacheRef.current[sel];
+          if (btCandles && btCandles.length >= 230) {
+            void runBacktestForAsset(sel, btCandles, signalTfRef.current);
+            void runWalkForwardForAsset(sel, btCandles);
           }
         }, 1200);
       }
@@ -943,7 +1011,7 @@ export default function App() {
     tick();
     const timer = window.setInterval(tick, 250);
     return () => window.clearInterval(timer);
-  }, [runBacktestForAsset, scanAllAssets, settlePendingSignals]);
+  }, [htfByAsset, runBacktestForAsset, scanAllAssets, settlePendingSignals]);
 
   const handleManualSettleSignal = useCallback((signalId: string) => {
     const now = Date.now();
@@ -1011,6 +1079,16 @@ export default function App() {
   const activeLiveCandle = liveCandles[selectedAssetId];
   const otcWeekend = isOtcWeekend(nowMs);
   const cloudAvailable = serverSyncStatus().available;
+  const activePeriodMs = periodMsOf(signalTf);
+  const showOtcBanner = otcWeekend && otcDismissedDay !== dayKeyOf(nowMs);
+
+  /** تغییر پریود سیگنال — تحلیل تازهٔ دارایی فعال روی پریود جدید (v2.5.0) */
+  const handleSignalTfChange = (tf: SignalPeriod) => {
+    if (tf === signalTf) return;
+    unlockAudioContext();
+    setSignalTf(tf);
+    void analyzeAsset(selectedAssetRef.current, false, true);
+  };
 
   return (
     <div className="min-h-screen bg-[#090D16] text-slate-100">
@@ -1028,32 +1106,9 @@ export default function App() {
         onToggleSound={handleToggleSound}
       />
 
-      <main className="mx-auto max-w-[1440px] space-y-4 px-4 py-4 sm:px-6 sm:py-5">
-        {/* هشدار بازار OTC — شنبه/یکشنبه */}
-        {otcWeekend && (
-          <div className="flex items-center gap-2 rounded-xl border border-rose-500/50 bg-rose-950/25 px-4 py-2.5 text-xs font-medium text-rose-300">
-            <AlertTriangle className="h-4 w-4 shrink-0" />
-            <span>بازار OTC — ریسک دستکاری بالا. آخر هفته قیمتهای بروکرها هماهنگ با بازار جهانی نیستند؛ مدیریت ریسک سختگیرانه‌تر لازم است.</span>
-          </div>
-        )}
-
-        {/* ترمز اضطراری فعال روی دارایی انتخابی */}
-        {activeBreaker.active && activeBreaker.untilMs && (
-          <div className="flex items-center gap-2 rounded-xl border border-amber-500/50 bg-amber-950/20 px-4 py-2.5 text-xs font-medium text-amber-300">
-            <ShieldAlert className="h-4 w-4 shrink-0 animate-pulse" />
-            <span dir="ltr" className="font-mono tabular-nums">
-              {activeAsset.shortLabel}: {activeBreaker.losses} باخت متوالی — صدور سیگنال تا{' '}
-              {new Date(activeBreaker.untilMs).toLocaleTimeString('fa-IR', {
-                hour: '2-digit',
-                minute: '2-digit',
-              })}{' '}
-              متوقف شد (۳۰ دقیقه)
-            </span>
-          </div>
-        )}
-
-        {/* Clean Asset Dropdown + یک دکمهٔ واحد اسکن هوشمند (بدون تکرار — v2.2.0) */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
+      <main className="mx-auto max-w-[1440px] space-y-[13px] px-4 py-[21px] sm:px-6">
+        {/* v2.5.0 — نوار فرمان یکپارچه: دارایی + پریود سیگنال + هشدارهای قابل حذف + اسکن، در یک راستا */}
+        <div className="flex flex-wrap items-center gap-[13px]">
           <AssetTabs
             selectedAssetId={selectedAssetId}
             recommendedAssetId={bestOpportunity?.best.assetId}
@@ -1063,7 +1118,81 @@ export default function App() {
             }}
           />
 
-          <div className="flex flex-wrap items-center gap-2">
+          {/* پریود سیگنال — موتور روی کندل ۵m یا ۱۵m تصمیم می‌گیرد */}
+          <div
+            role="group"
+            aria-label="انتخاب پریود سیگنال"
+            className="flex h-10 items-center rounded-xl border border-[#1E293B] bg-[#111827]/80 p-1"
+          >
+            {(['5m', '15m'] as SignalPeriod[]).map((tf) => (
+              <button
+                key={tf}
+                type="button"
+                onClick={() => handleSignalTfChange(tf)}
+                aria-pressed={signalTf === tf}
+                title={
+                  tf === '15m'
+                    ? 'سیگنال روی کندل ۱۵ دقیقه‌ای — اسکن، گیت‌ها و تسویه همگی ۱۵m'
+                    : 'سیگنال روی کندل ۵ دقیقه‌ای (پیش‌فرض)'
+                }
+                className={`inline-flex h-8 items-center rounded-lg px-3 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
+                  signalTf === tf
+                    ? tf === '15m'
+                      ? 'bg-sky-500/15 text-sky-300'
+                      : 'bg-emerald-500/15 text-emerald-300'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {tf === '15m' ? '۱۵m' : '۵m'}
+              </button>
+            ))}
+          </div>
+
+          {/* هشدار OTC — قابل حذف برای امروز (درخواست کاربر) */}
+          {showOtcBanner && (
+            <div className="flex min-w-0 flex-1 items-center gap-2 rounded-xl border border-rose-500/50 bg-rose-950/25 px-3 py-1.5 text-[11px] font-medium text-rose-300">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              <span
+                className="min-w-0 flex-1 truncate"
+                title="بازار OTC — ریسک دستکاری بالا. آخر هفته قیمتهای بروکرها هماهنگ با بازار جهانی نیستند؛ مدیریت ریسک سختگیرانه‌تر لازم است."
+              >
+                بازار OTC — ریسک دستکاری بالا؛ مدیریت ریسک سختگیرانه‌تر لازم است.
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  const key = dayKeyOf(Date.now());
+                  setOtcDismissedDay(key);
+                  try {
+                    localStorage.setItem(STORAGE_OTC_KEY, key);
+                  } catch {
+                    // Ignore
+                  }
+                }}
+                aria-label="حذف هشدار OTC برای امروز"
+                title="حذف برای امروز"
+                className="shrink-0 rounded-md p-1 text-rose-400 transition-colors hover:bg-rose-500/15 hover:text-rose-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* ترمز اضطراری — چیپ هم‌راستا */}
+          {activeBreaker.active && activeBreaker.untilMs && (
+            <div className="flex items-center gap-2 rounded-xl border border-amber-500/50 bg-amber-950/20 px-3 py-1.5 text-[11px] font-medium text-amber-300">
+              <ShieldAlert className="h-3.5 w-3.5 shrink-0 animate-pulse" />
+              <span className="tabular-nums">
+                {activeAsset.shortLabel}: {faDigits(activeBreaker.losses)} باخت متوالی — توقف تا{' '}
+                {new Date(activeBreaker.untilMs).toLocaleTimeString('fa-IR', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })}
+              </span>
+            </div>
+          )}
+
+          <div className="mr-auto flex items-center gap-2">
             {/* اسکن هوشمند — نتیجهٔ بهترین گزینه در همان دکمهٔ دیده می‌شود */}
             <button
               type="button"
@@ -1094,8 +1223,8 @@ export default function App() {
                   {bestOpportunity.best.direction === 'PUT' && (
                     <TrendingDown className="h-3.5 w-3.5 text-rose-400" />
                   )}
-                  <span dir="ltr" className="font-mono font-bold tabular-nums text-slate-100">
-                    {bestOpportunity.best.confidence}%
+                  <span className="font-bold tabular-nums text-slate-100">
+                    {faDigits(bestOpportunity.best.confidence)}٪
                   </span>
                 </>
               )}
@@ -1103,8 +1232,8 @@ export default function App() {
           </div>
         </div>
 
-        {/* Main Split Workspace: Right 65% Chart (first in RTL), Left 35% Timer + Hero Signal Card */}
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[65fr_35fr] lg:items-stretch">
+        {/* Main Split Workspace — نسبت طلایی ۶۱٫۸/۳۸٫۲ (v2.5.0): Right Chart (first in RTL), Left Timer + Signal Card */}
+        <div className="grid grid-cols-1 gap-[13px] lg:grid-cols-[61.8fr_38.2fr] lg:items-stretch">
           <TradingViewChart
             asset={activeAsset}
             candles={activeCandles}
@@ -1112,12 +1241,14 @@ export default function App() {
             prediction={activePrediction}
             remainingSeconds={remainingSeconds}
             htf={htfByAsset[selectedAssetId]}
+            signalPeriodMs={activePeriodMs}
           />
 
-          <div className="flex flex-col gap-4">
+          <div className="flex flex-col gap-[13px]">
             <CountdownTimer
               remainingSeconds={remainingSeconds}
               lastAutoTriggerAt={lastAutoTriggerAt}
+              periodMs={activePeriodMs}
             />
             {/* v2.3.0 — پنل نمایش تایم‌فریم‌ها از صفحه حذف شد؛ جهت هر تایم‌فریم همچنان در موتور تصمیم لحاظ می‌شود (گیت timer-direction) */}
             <SignalCard
@@ -1127,6 +1258,7 @@ export default function App() {
               liveCandle={activeLiveCandle}
               loading={loading}
               backtest={activeBacktest}
+              signalTf={signalTf}
               onManualAnalyze={() => {
                 unlockAudioContext();
                 analyzeAsset(selectedAssetId, false, true);

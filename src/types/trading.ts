@@ -125,6 +125,9 @@ export type SignalStatus = 'PENDING' | 'WIN' | 'LOSS' | 'TIE';
 /** کیفیت تسویه: exact = کندل دقیق هدف، approximate = نزدیک‌ترین کندل با برچسب */
 export type SettleQuality = 'exact' | 'approximate';
 
+/** پریود سیگنال — v2.5.0: کندل ۵ دقیقه‌ای یا ۱۵ دقیقه‌ای */
+export type SignalPeriod = '5m' | '15m';
+
 export interface SignalRecord {
   id: string;
   issuedAt: number;
@@ -145,4 +148,6 @@ export interface SignalRecord {
   settleSource?: MarketDataSource;
   /** کیفیت تسویه؛ approximate باید در جدول با برچسب «تسویه تقریبی» نمایش داده شود */
   settleQuality?: SettleQuality;
+  /** پریود سیگنال (v2.5.0) — ناموجود = ۵m برای سازگاری با رکوردهای قدیمی */
+  tf?: SignalPeriod;
 }

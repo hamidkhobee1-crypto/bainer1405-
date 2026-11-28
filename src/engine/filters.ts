@@ -113,11 +113,23 @@ export function atrPct(candles: Candle[], period = 14): number | null {
 export const ATR_DEAD_PCT = 0.03;
 export const ATR_EXPLOSIVE_PCT = 1.5;
 
-export function atrGateVerdict(candles: Candle[]): 'dead' | 'explosive' | 'ok' | 'unknown' {
+/**
+ * v2.5.0 — پریود-آگاهیِ دروازهٔ ATR:
+ * نوسان کندل ۱۵ دقیقه‌ای به‌طور طبیعی ~√۳ برابر کندل ۵ دقیقه‌ای است؛
+ * با همان آستانهٔ ۵m، بازار ۱۵m به‌اشتباه «انفجاری» برچسب می‌خورد.
+ * آستانه‌ها با فاکتور ریشهٔ سوم زمان (≈۱٫۷۳۲) مقیاس می‌شوند.
+ */
+export const ATR_TF_SCALE: Record<'5m' | '15m', number> = { '5m': 1, '15m': Math.sqrt(3) };
+
+export function atrGateVerdict(
+  candles: Candle[],
+  tf: '5m' | '15m' = '5m'
+): 'dead' | 'explosive' | 'ok' | 'unknown' {
   const pct = atrPct(candles);
   if (pct === null) return 'unknown';
-  if (pct < ATR_DEAD_PCT) return 'dead';
-  if (pct > ATR_EXPLOSIVE_PCT) return 'explosive';
+  const scale = ATR_TF_SCALE[tf] ?? 1;
+  if (pct < ATR_DEAD_PCT * scale) return 'dead';
+  if (pct > ATR_EXPLOSIVE_PCT * scale) return 'explosive';
   return 'ok';
 }
 

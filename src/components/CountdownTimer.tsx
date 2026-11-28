@@ -1,24 +1,31 @@
 import { Timer } from 'lucide-react';
+import { faClock, faDigits } from '../utils/fa';
 
 interface CountdownTimerProps {
   remainingSeconds: number;
   lastAutoTriggerAt: number | null;
+  /** پریود سیگنال — v2.5.0: زمان‌سنج روی کندل ۵m یا ۱۵m */
+  periodMs: number;
 }
 
-export function CountdownTimer({ remainingSeconds, lastAutoTriggerAt }: CountdownTimerProps) {
-  const clamped = Math.max(0, Math.min(299, remainingSeconds));
+export function CountdownTimer({ remainingSeconds, lastAutoTriggerAt, periodMs }: CountdownTimerProps) {
+  const total = Math.floor(periodMs / 1000);
+  const clamped = Math.max(0, Math.min(total - 1, remainingSeconds));
   const mins = Math.floor(clamped / 60);
   const secs = clamped % 60;
-  const formatted = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  const formatted = faDigits(`${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`);
 
-  // Progress from 0% (at 04:59) to 100% (at 00:00)
-  const progressPct = Math.min(100, Math.max(0, ((300 - clamped) / 300) * 100));
-  const isFinal15 = clamped <= 15;
-  const isTriggerZone = clamped <= 45 && clamped > 15;
+  // Progress from 0% (at full candle) to 100% (at 00:00)
+  const progressPct = Math.min(100, Math.max(0, ((total - clamped) / total) * 100));
+  const finalWindow = Math.min(15, Math.round(total * 0.05));
+  const isFinal15 = clamped <= finalWindow;
+  const triggerWindow = Math.min(45, Math.round(total * 0.15));
+  const isTriggerZone = clamped <= triggerWindow && clamped > finalWindow;
+  const periodFa = periodMs >= 900_000 ? '۱۵ دقیقه' : '۵ دقیقه';
 
   return (
     <div
-      className={`rounded-xl border p-4 backdrop-blur-md transition-colors duration-200 ${
+      className={`rounded-xl border p-[13px] backdrop-blur-md transition-colors duration-200 ${
         isFinal15
           ? 'border-rose-500/60 bg-rose-950/20 shadow-[0_0_24px_rgba(244,63,94,0.18)]'
           : 'border-[#1E293B] bg-[#111827]/80'
@@ -31,7 +38,7 @@ export function CountdownTimer({ remainingSeconds, lastAutoTriggerAt }: Countdow
               isFinal15 ? 'animate-pulse text-rose-400' : 'text-slate-400'
             }`}
           />
-          <span className="text-xs font-medium text-slate-300">زمان‌سنج اتمیک کندل ۵ دقیقه</span>
+          <span className="text-xs font-medium text-slate-300">زمان‌سنج اتمیک کندل {periodFa}</span>
         </div>
 
         <span className="text-[11px] text-slate-400">
@@ -39,7 +46,7 @@ export function CountdownTimer({ remainingSeconds, lastAutoTriggerAt }: Countdow
             ? 'آماده بسته‌شدن کندل'
             : isTriggerZone
             ? 'پنجره ورود سیگنال فعال'
-            : 'تریگر خودکار در 00:05'}
+            : 'تریگر خودکار در ثانیهٔ ۰۵'}
         </span>
       </div>
 
@@ -54,15 +61,10 @@ export function CountdownTimer({ remainingSeconds, lastAutoTriggerAt }: Countdow
         </div>
 
         <div className="text-left text-xs text-slate-400">
-          <div>دوره ۵ دقیقه‌ای UTC</div>
+          <div>دوره {periodFa} UTC</div>
           {lastAutoTriggerAt && (
-            <div dir="ltr" className="mt-0.5 font-mono text-[11px] text-slate-500 tabular-nums">
-              آخرین تریگر:{' '}
-              {new Date(lastAutoTriggerAt).toLocaleTimeString('en-GB', {
-                hour: '2-digit',
-                minute: '2-digit',
-                second: '2-digit',
-              })}
+            <div className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
+              آخرین تریگر: {faClock(lastAutoTriggerAt, true)}
             </div>
           )}
         </div>
