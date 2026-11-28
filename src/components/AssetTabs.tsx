@@ -71,30 +71,28 @@ export function AssetTabs({
   }, [query, recommendedAssetId]);
 
   return (
-    <div ref={containerRef} className="relative z-30 w-full sm:w-72">
+    <div ref={containerRef} className="relative z-30 w-full sm:w-60">
+      {/* v2.6.0 — کوچکتر و هم‌قد با نوار فرمان: h-10، عرض کمتر، فقط جفت‌معاملاتی */}
       <button
         type="button"
         onClick={() => setOpen((prev) => !prev)}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label="انتخاب دارایی معاملاتی"
-        className={`flex h-11 w-full items-center justify-between gap-3 rounded-xl border px-3.5 text-right transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
+        className={`flex h-10 w-full items-center justify-between gap-2 rounded-xl border px-3 text-right transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
           open
             ? 'border-emerald-500/50 bg-[#111827] text-slate-50'
             : 'border-[#1E293B] bg-[#111827]/80 text-slate-100 hover:border-slate-700'
         }`}
       >
-        <div className="flex min-w-0 items-center gap-2.5">
-          <span className="truncate text-sm font-semibold text-slate-100">
-            {activeAsset.shortLabel}
-          </span>
-          <span dir="ltr" className="font-mono text-xs text-slate-400">
+        <div className="flex min-w-0 items-center gap-2">
+          <span dir="ltr" className="truncate font-mono text-xs font-semibold text-slate-100">
             {activeAsset.label}
           </span>
         </div>
 
         <ChevronDown
-          className={`h-4 w-4 shrink-0 text-slate-400 transition-transform duration-150 ${
+          className={`h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform duration-150 ${
             open ? 'rotate-180 text-emerald-400' : ''
           }`}
         />
@@ -116,13 +114,14 @@ export function AssetTabs({
             </div>
           </div>
 
+          {/* v2.6.0 — فهرست دولونهٔ فشرده برای ۴۰ دارایی */}
           <ul
             role="listbox"
             aria-label="فهرست دارایی‌ها"
-            className="max-h-72 overflow-y-auto p-1"
+            className="grid max-h-72 grid-cols-2 gap-0.5 overflow-y-auto p-1"
           >
             {filteredAssets.length === 0 ? (
-              <li className="px-3 py-4 text-center text-xs text-slate-500">
+              <li className="col-span-2 px-3 py-4 text-center text-xs text-slate-500">
                 ارزی با این نام یافت نشد
               </li>
             ) : (
@@ -138,35 +137,31 @@ export function AssetTabs({
                         onSelectAsset(asset.id);
                         setOpen(false);
                       }}
-                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-right transition-colors ${
+                      className={`flex w-full items-center justify-between gap-1.5 rounded-lg px-2.5 py-1.5 text-right transition-colors ${
                         isSelected
                           ? 'bg-emerald-500/12 text-emerald-300'
                           : 'text-slate-200 hover:bg-slate-800/70'
                       }`}
                     >
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span className="truncate text-sm font-medium">{asset.shortLabel}</span>
-                        <span
-                          dir="ltr"
-                          className={`font-mono text-xs ${
-                            isSelected ? 'text-emerald-400/80' : 'text-slate-400'
-                          }`}
-                        >
-                          {asset.label}
-                        </span>
-                      </div>
+                      <span
+                        dir="ltr"
+                        className={`truncate font-mono text-[11px] ${
+                          isSelected ? 'font-semibold text-emerald-300' : 'text-slate-300'
+                        }`}
+                      >
+                        {asset.label}
+                      </span>
 
-                      <div className="flex shrink-0 items-center gap-1.5">
+                      <div className="flex shrink-0 items-center gap-1">
                         {isRecommended && (
                           <span
                             title="پیشنهاد هوشمند موتور کوانت"
-                            className="inline-flex items-center gap-1 text-[10px] font-medium text-emerald-400"
+                            className="inline-flex items-center text-[10px] font-medium text-emerald-400"
                           >
                             <Sparkles className="h-3 w-3" />
-                            <span>برتر</span>
                           </span>
                         )}
-                        {isSelected && <Check className="h-4 w-4 text-emerald-400" />}
+                        {isSelected && <Check className="h-3.5 w-3.5 text-emerald-400" />}
                       </div>
                     </button>
                   </li>

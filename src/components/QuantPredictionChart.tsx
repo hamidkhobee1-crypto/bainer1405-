@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Clock, Crosshair, Layers, Target, TrendingDown, TrendingUp } from 'lucide-react';
 import { AssetConfig, Candle, QuantPrediction } from '../types/trading';
-import { faDigits, faPrice } from '../utils/fa';
+import { faDigits, faPercent, faPrice } from '../utils/fa';
 
 interface QuantPredictionChartProps {
   asset: AssetConfig;
@@ -14,6 +14,12 @@ interface QuantPredictionChartProps {
   tfLabel?: string;
   /** v2.5.0 — پریود کندل برای زمان‌سنج داخل چارت (پیش‌فرض ۵ دقیقه) */
   periodMs?: number;
+  /** v2.6.0 — افق شبیه‌ساز از تایم‌فریم چارت (برچسب پویا ‎+۵m/‎+۱۵m)؛ مستقل از پریود سیگنال */
+  simPeriodMs?: number;
+  /** v2.6.0 — زمان‌سنج فقط وقتی معنا دارد که پریود سیگنال با تایم‌فریم چارت یکی باشد */
+  timerSynced?: boolean;
+  /** v2.6.0 — یادداشت صادقانه وقتی پریود سیگنال با تایم‌فریم چارت یکی نیست */
+  simNote?: string;
 }
 
 function computeBollingerSeries(candles: Candle[], period = 20, mult = 2.2) {
@@ -56,6 +62,9 @@ export function QuantPredictionChart({
   variant = 'prediction',
   tfLabel = '5m',
   periodMs,
+  simPeriodMs,
+  timerSynced = true,
+  simNote,
   }: QuantPredictionChartProps) {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -205,6 +214,11 @@ export function QuantPredictionChart({
     ).padStart(2, '0')}`
   );
 
+  // v2.6.0 — افق شبیه‌ساز از تایم‌فریم چارت می‌آید (نه پریود سیگنال)؛ برچسب پویا با رقم فارسی
+  const simHorizonMs = simPeriodMs ?? periodMs ?? 300_000;
+  const simHorizonMin = Math.max(1, Math.round(simHorizonMs / 60_000));
+  const simHorizonLabel = `+${faDigits(simHorizonMin)}m`;
+
   const projColor =
     direction === 'CALL'
       ? '#10B981'
@@ -317,17 +331,26 @@ export function QuantPredictionChart({
         )}
       </div>
 
-      {/* Top-Right Countdown Overlay */}
-      <div
-        className={`pointer-events-none absolute top-3 right-3 z-10 flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold tabular-nums backdrop-blur-md ${
-          clampedSecs <= 15
-            ? 'animate-pulse border-rose-500/60 bg-rose-950/75 text-rose-300'
-            : 'border-[#1E293B] bg-[#111827]/90 text-amber-300'
-        }`}
-      >
-        <Clock className="h-3.5 w-3.5" />
-        <span>{timerStr}</span>
-      </div>
+      {/* Top-Right Countdown Overlay — v2.6.0: زمان‌سنج فقط وقتی پریود سیگنال هم‌گام است؛ وگرنه یادداشت صادقانه */}
+      {timerSynced ? (
+        <div
+          className={`pointer-events-none absolute top-3 right-3 z-10 flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold tabular-nums backdrop-blur-md ${
+            clampedSecs <= 15
+              ? 'animate-pulse border-rose-500/60 bg-rose-950/75 text-rose-300'
+              : 'border-[#1E293B] bg-[#111827]/90 text-amber-300'
+          }`}
+        >
+          <Clock className="h-3.5 w-3.5" />
+          <span>{timerStr}</span>
+        </div>
+      ) : simNote ? (
+        <div
+          title={simNote}
+          className="pointer-events-auto absolute top-3 right-3 z-10 max-w-[62%] truncate rounded-lg border border-[#1E293B] bg-[#111827]/90 px-2.5 py-1.5 text-[10px] font-medium text-slate-400 backdrop-blur-md"
+        >
+          {simNote}
+        </div>
+      ) : null}
 
       {/* Professional Projected Candle Callout Badge (HTML overlay with Lucide icons) */}
       <div
@@ -370,7 +393,7 @@ export function QuantPredictionChart({
                 : 'خنثی (WAIT)'}
             </span>
             <span dir="ltr" className="font-mono text-xs tabular-nums">
-              {confidence}%
+              {faPercent(confidence, 0)}
             </span>
           </div>
           <div className="flex items-center gap-1.5 text-[10px] text-slate-300">
@@ -382,7 +405,9 @@ export function QuantPredictionChart({
                   direction === 'CALL' ? 'text-emerald-300' : 'text-rose-300'
                 }`}
               >
-                ({projPctDelta >= 0 ? `+${projPctDelta.toFixed(2)}%` : `${projPctDelta.toFixed(2)}%`})
+                ({projPctDelta >= 0
+                  ? `+${faDigits(projPctDelta.toFixed(2))}`
+                  : faDigits(projPctDelta.toFixed(2))}%)
               </span>
             )}
           </div>
@@ -704,7 +729,7 @@ export function QuantPredictionChart({
             fontWeight="600"
             fontFamily="Vazirmatn, sans-serif"
           >
-            کندل بعدی (+5m)
+            کندل بعدی ({simHorizonLabel})
           </text>
         </g>
         )}

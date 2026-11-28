@@ -21,10 +21,10 @@ type ChartMode = 'quant' | 'tradingview';
 type ChartTf = '1m' | '5m' | '15m' | '1h';
 
 const TF_LIST: Array<{ key: ChartTf; label: string }> = [
-  { key: '1m', label: '1m' },
-  { key: '5m', label: '5m' },
-  { key: '15m', label: '15m' },
-  { key: '1h', label: '1H' },
+  { key: '1m', label: '۱m' },
+  { key: '5m', label: '۵m' },
+  { key: '15m', label: '۱۵m' },
+  { key: '1h', label: '۱H' },
 ];
 
 const TV_INTERVAL: Record<ChartTf, string> = { '1m': '1', '5m': '5', '15m': '15', '1h': '60' };
@@ -123,6 +123,21 @@ export function TradingViewChart({
 
   const showNeon = chartTf === '5m' && chartMode === 'quant';
 
+  // v2.6.0 — شبیه‌ساز کندل بعدی برای تایم‌فریم‌های 5m و 15m (درخواست کاربر: «چرا در ۱۵ دقیقه شبیه‌ساز نیست؟»)
+  const simTf = chartTf === '5m' || chartTf === '15m';
+  const simHorizonMs = chartTf === '15m' ? 900_000 : 300_000;
+  // زمان‌سنج داخل چارت فقط وقتی معنا دارد که پریود سیگنال با تایم‌فریم چارت یکی باشد
+  const timerSynced = simHorizonMs === signalPeriodMs;
+  const signalTfLabel = signalPeriodMs === 900_000 ? '۱۵m' : '۵m';
+  const simNote =
+    simTf && !timerSynced
+      ? `جهت از تصمیم رسمی کندل ${signalTfLabel} می‌آید — برای زمان‌سنج و تسویهٔ همین تایم‌فریم، پریود سیگنال را روی ${
+          chartTf === '15m' ? '۱۵m' : '۵m'
+        } بگذارید`
+      : undefined;
+  // برچسب فارسی تایم‌فریم برای نوار چارت (v2.6.0 — ارقام فارسی)
+  const tfLabelFa = TF_LIST.find((t) => t.key === chartTf)?.label ?? chartTf;
+
   const chartBody = (
     <div className="relative flex-1 bg-[#090D16]">
       {chartMode === 'quant' ? (
@@ -130,16 +145,19 @@ export function TradingViewChart({
           <QuantPredictionChart
             asset={asset}
             candles={tfCandles}
-            prediction={chartTf === '5m' ? prediction : null}
+            prediction={simTf ? prediction : null}
             remainingSeconds={remainingSeconds}
-            variant={chartTf === '5m' ? 'prediction' : 'candles'}
-            tfLabel={chartTf}
+            variant={simTf ? 'prediction' : 'candles'}
+            tfLabel={tfLabelFa}
             periodMs={signalPeriodMs}
+            simPeriodMs={simHorizonMs}
+            timerSynced={timerSynced}
+            simNote={simNote}
           />
         ) : (
           <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-xs text-slate-400">
             <BarChart3 className="h-7 w-7 text-slate-500" />
-            <p>در حال دریافت کندل‌های {chartTf}…</p>
+            <p>در حال دریافت کندل‌های {tfLabelFa}…</p>
           </div>
         )
       ) : widgetError ? (

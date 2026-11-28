@@ -64,7 +64,8 @@ export function Header({
       <div className="mx-auto flex h-[55px] max-w-[1440px] flex-nowrap items-center gap-3 px-4 sm:px-6">
         {/* برند — همیشه کامل ولی کوتاه */}
         <div className="flex shrink-0 items-center gap-2.5">
-          <GoldenLogo className="h-[31px] w-[50px] shrink-0" />
+          {/* v2.6.0 — لوگوی مخفی‌تر: ۴۲×۲۶ (نسبت قاب ۵۵:۳۴ = φ حفظ شده) */}
+          <GoldenLogo className="h-[26px] w-[42px] shrink-0" />
           <h1 className="whitespace-nowrap text-base font-bold tracking-tight text-slate-100">اوراکل کوانت</h1>
           <span className="hidden whitespace-nowrap rounded-md border border-[#1E293B] bg-[#111827]/80 px-2 py-0.5 text-[11px] font-medium text-slate-400 md:inline">
             پیش‌بینی ۵/۱۵ دقیقه‌ای
