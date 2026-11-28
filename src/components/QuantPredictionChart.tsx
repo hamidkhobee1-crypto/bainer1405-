@@ -7,6 +7,10 @@ interface QuantPredictionChartProps {
   candles: Candle[];
   prediction: QuantPrediction | null;
   remainingSeconds: number;
+  /** v2.3.0 — prediction: کندل + پیش‌بینی روی ۵m | candles: فقط کندل‌های تایم‌فریم انتخابی (۱m/۱۵m/۱h) */
+  variant?: 'prediction' | 'candles';
+  /** برچسب تایم‌فریم در نوار بالای چارت */
+  tfLabel?: string;
 }
 
 function computeBollingerSeries(candles: Candle[], period = 20, mult = 2.2) {
@@ -46,6 +50,8 @@ export function QuantPredictionChart({
   candles,
   prediction,
   remainingSeconds,
+  variant = 'prediction',
+  tfLabel = '5m',
 }: QuantPredictionChartProps) {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -69,7 +75,9 @@ export function QuantPredictionChart({
     return () => ro.disconnect();
   }, []);
 
-  const visibleCount = 30;
+  // v2.3.0 — کندل‌های بیشتر + فاصلهٔ کمتر: چارت کل میزبان را پر می‌کند نه فقط وسط آن
+  const showProjection = variant === 'prediction';
+  const visibleCount = showProjection ? 42 : 56;
   const bbAll = useMemo(() => computeBollingerSeries(candles, 20, 2.2), [candles]);
   const atr14 = useMemo(() => computeATR14Value(candles), [candles]);
 
@@ -78,11 +86,11 @@ export function QuantPredictionChart({
 
   const width = size.width;
   const height = size.height;
-  const padTop = 76;
-  const padBottom = 38;
+  const padTop = showProjection ? 60 : 30;
+  const padBottom = 34;
   const padLeft = 18;
-  const padRight = 88;
-  const futureReserve = 148;
+  const padRight = showProjection ? 88 : 64;
+  const futureReserve = showProjection ? 116 : 8;
 
   const plotWidth = width - padLeft - padRight - futureReserve;
   const plotHeight = height - padTop - padBottom;
@@ -93,7 +101,7 @@ export function QuantPredictionChart({
 
   // Projected Next Candle Geometry
   const projected = useMemo(() => {
-    if (!lastCandle) return null;
+    if (!lastCandle || !showProjection) return null;
     const safeAtr = Math.max(atr14, lastCandle.close * asset.volatility * 0.8);
     const open = lastCandle.close;
     const strength = 0.5 + Math.max(0, confidence - 50) / 80;
@@ -123,7 +131,7 @@ export function QuantPredictionChart({
       zoneTop: open + half * 1.45,
       zoneBottom: open - half * 1.45,
     };
-  }, [lastCandle, atr14, asset.volatility, direction, confidence]);
+  }, [lastCandle, atr14, asset.volatility, direction, confidence, showProjection]);
 
   const { minPrice, maxPrice } = useMemo(() => {
     if (visibleCandles.length === 0) return { minPrice: 0, maxPrice: 1 };
@@ -216,7 +224,7 @@ export function QuantPredictionChart({
     }
   };
 
-  if (visibleCandles.length === 0 || !lastCandle || !projected) {
+  if (visibleCandles.length === 0 || !lastCandle || (showProjection && !projected)) {
     return (
       <div className="flex h-full items-center justify-center bg-[#090D16] text-xs text-slate-400">
         در حال بارگذاری کندل‌های زنده...
@@ -226,14 +234,14 @@ export function QuantPredictionChart({
 
   const liveY = priceToY(lastCandle.close);
   const isLiveBull = lastCandle.close >= lastCandle.open;
-  const projOpenY = priceToY(projected.open);
-  const projCloseY = priceToY(projected.close);
-  const projHighY = priceToY(projected.high);
-  const projLowY = priceToY(projected.low);
+  const projOpenY = projected ? priceToY(projected.open) : 0;
+  const projCloseY = projected ? priceToY(projected.close) : 0;
+  const projHighY = projected ? priceToY(projected.high) : 0;
+  const projLowY = projected ? priceToY(projected.low) : 0;
   const projBodyTop = Math.min(projOpenY, projCloseY);
   const projBodyHeight = Math.max(5, Math.abs(projCloseY - projOpenY));
-  const zoneTopY = priceToY(projected.zoneTop);
-  const zoneBottomY = priceToY(projected.zoneBottom);
+  const zoneTopY = projected ? priceToY(projected.zoneTop) : 0;
+  const zoneBottomY = projected ? priceToY(projected.zoneBottom) : 0;
 
   const projCandleW = candleWidth + 4;
   const zoneLeftX = projectedCenterX - 42;
@@ -241,29 +249,32 @@ export function QuantPredictionChart({
   const projectedAnchorY = Math.min(projHighY, zoneTopY) - 6;
 
   const projPctDelta =
-    projected.open > 0 ? ((projected.close - projected.open) / projected.open) * 100 : 0;
+    projected && projected.open > 0
+      ? ((projected.close - projected.open) / projected.open) * 100
+      : 0;
 
   // Position floating HTML callout card above the projected candle in chart-relative %
-  const calloutRightPct = Math.max(
-    11,
-    Math.min(28, ((width - projectedCenterX) / width) * 100 - 4)
-  );
+  const calloutRightPct = projected
+    ? Math.max(8, Math.min(28, ((width - projectedCenterX) / width) * 100 - 4))
+    : 0;
 
   // Build curved SVG probability cone from live close to projected ATR zone
-  const conePath = `M ${lastHistX.toFixed(1)} ${liveY.toFixed(1)} L ${zoneLeftX.toFixed(
-    1
-  )} ${zoneTopY.toFixed(1)} L ${(zoneLeftX + zoneWidth).toFixed(1)} ${zoneTopY.toFixed(
-    1
-  )} L ${(zoneLeftX + zoneWidth).toFixed(1)} ${zoneBottomY.toFixed(1)} L ${zoneLeftX.toFixed(
-    1
-  )} ${zoneBottomY.toFixed(1)} Z`;
+  const conePath = projected
+    ? `M ${lastHistX.toFixed(1)} ${liveY.toFixed(1)} L ${zoneLeftX.toFixed(
+        1
+      )} ${zoneTopY.toFixed(1)} L ${(zoneLeftX + zoneWidth).toFixed(1)} ${zoneTopY.toFixed(
+        1
+      )} L ${(zoneLeftX + zoneWidth).toFixed(1)} ${zoneBottomY.toFixed(1)} L ${zoneLeftX.toFixed(
+        1
+      )} ${zoneBottomY.toFixed(1)} Z`
+    : '';
 
   return (
     <div dir="ltr" className="relative h-full w-full select-none overflow-hidden bg-[#090D16]">
       {/* Top-Left Live Inspector Strip */}
       <div className="pointer-events-none absolute top-3 left-3 z-10 flex flex-wrap items-center gap-2.5 rounded-lg border border-[#1E293B] bg-[#090D16]/90 px-3 py-1.5 font-mono text-[11px] backdrop-blur-md">
         <Crosshair className="h-3.5 w-3.5 text-slate-400" />
-        <span className="font-semibold text-slate-200">{asset.label} · 5m</span>
+        <span className="font-semibold text-slate-200">{asset.label} · {tfLabel}</span>
         <span className="text-slate-600" aria-hidden="true">
           |
         </span>
@@ -292,9 +303,13 @@ export function QuantPredictionChart({
           <span className="inline-flex items-center gap-1.5 text-blue-400/90">
             <Layers className="h-3.5 w-3.5" />
             <span>BB (20, 2.2)</span>
-            <span className="text-slate-600">·</span>
-            <Target className="h-3.5 w-3.5 text-slate-400" />
-            <span className="text-slate-300">Target {formatNum(projected.close)}</span>
+            {projected && (
+              <>
+                <span className="text-slate-600">·</span>
+                <Target className="h-3.5 w-3.5 text-slate-400" />
+                <span className="text-slate-300">Target {formatNum(projected.close)}</span>
+              </>
+            )}
           </span>
         )}
       </div>
@@ -315,6 +330,7 @@ export function QuantPredictionChart({
       <div
         dir="rtl"
         style={{ right: `${calloutRightPct}%`, top: '12px' }}
+        hidden={!projected}
         className={`pointer-events-none absolute z-10 flex items-center gap-2 rounded-xl border px-3 py-1.5 shadow-lg backdrop-blur-md ${
           direction === 'CALL'
             ? 'border-emerald-500/55 bg-emerald-950/85 text-emerald-50 shadow-emerald-950/50'
@@ -443,15 +459,17 @@ export function QuantPredictionChart({
         })}
 
         {/* Vertical Divider separating Real-Time Market from Projected Future Bar */}
-        <line
-          x1={lastHistX + stepX * 0.9}
-          y1={padTop}
-          x2={lastHistX + stepX * 0.9}
-          y2={height - padBottom}
-          stroke="rgba(148, 163, 184, 0.16)"
-          strokeDasharray="2 4"
-          strokeWidth="1"
-        />
+        {projected && (
+          <line
+            x1={lastHistX + stepX * 0.9}
+            y1={padTop}
+            x2={lastHistX + stepX * 0.9}
+            y2={height - padBottom}
+            stroke="rgba(148, 163, 184, 0.16)"
+            strokeDasharray="2 4"
+            strokeWidth="1"
+          />
+        )}
 
         {/* X-Axis Timestamps */}
         {visibleCandles.map((c, idx) => {
@@ -558,6 +576,7 @@ export function QuantPredictionChart({
         {/* ================================================================= */}
         {/* PROJECTED NEXT CANDLE & CONFIDENCE CONE                           */}
         {/* ================================================================= */}
+        {projected && (
         <g>
           {/* Probability Fan Cone radiating from Live Close to ATR Target Zone */}
           <path d={conePath} fill="url(#projConeGrad)" />
@@ -685,6 +704,7 @@ export function QuantPredictionChart({
             کندل بعدی (+5m)
           </text>
         </g>
+        )}
 
         {/* Live Price Horizontal Dashed Line & Y-Axis Badge (drawn last so always crisp on top) */}
         <line

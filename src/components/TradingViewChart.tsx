@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, BarChart3, Eye, EyeOff, TrendingUp } from 'lucide-react';
+import { Activity, BarChart3, Eye, EyeOff, Maximize2, Minimize2, TrendingUp } from 'lucide-react';
 import { AssetConfig, Candle, QuantPrediction } from '../types/trading';
+import type { HigherTimeframes } from '../services/marketData';
 import { BezierNeonOverlay } from './BezierNeonOverlay';
 import { QuantPredictionChart } from './QuantPredictionChart';
 
@@ -10,9 +11,21 @@ interface TradingViewChartProps {
   liveCandle?: Candle;
   prediction: QuantPrediction | null;
   remainingSeconds: number;
+  /** کندل‌های تایم‌فریم بالاتر از موتور (۱m/۱۵m/۱h) — v2.3.0 */
+  htf?: HigherTimeframes;
 }
 
 type ChartMode = 'quant' | 'tradingview';
+type ChartTf = '1m' | '5m' | '15m' | '1h';
+
+const TF_LIST: Array<{ key: ChartTf; label: string }> = [
+  { key: '1m', label: '1m' },
+  { key: '5m', label: '5m' },
+  { key: '15m', label: '15m' },
+  { key: '1h', label: '1H' },
+];
+
+const TV_INTERVAL: Record<ChartTf, string> = { '1m': '1', '5m': '5', '15m': '15', '1h': '60' };
 
 export function TradingViewChart({
   asset,
@@ -20,9 +33,13 @@ export function TradingViewChart({
   liveCandle,
   prediction,
   remainingSeconds,
+  htf,
 }: TradingViewChartProps) {
   const [chartMode, setChartMode] = useState<ChartMode>('quant');
-  const [showNeonOverlay, setShowNeonOverlay] = useState<boolean>(true);
+  const [chartTf, setChartTf] = useState<ChartTf>('5m');
+  const [expanded, setExpanded] = useState<boolean>(false);
+  // v2.3.0 — پوشش نئون تزئینی پیش‌فرض خاموش است تا چارت حرفه‌ای و خوانا بماند (دکمهٔ فعال‌سازی موجود است)
+  const [showNeonOverlay, setShowNeonOverlay] = useState<boolean>(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [widgetError, setWidgetError] = useState(false);
 
@@ -39,6 +56,24 @@ export function TradingViewChart({
     }
     return copy;
   }, [candles, liveCandle]);
+
+  // کندل‌های تایم‌فریم انتخابی — 5m از فید اصلی، بقیه از HTF موتور
+  const tfCandles: Candle[] = useMemo(() => {
+    if (chartTf === '5m') return mergedCandles;
+    if (chartTf === '1m') return htf?.candles1m ?? [];
+    if (chartTf === '15m') return htf?.candles15m ?? [];
+    return htf?.candles1h ?? [];
+  }, [chartTf, mergedCandles, htf]);
+
+  // Escape بستن حالت تمام‌صفحه
+  useEffect(() => {
+    if (!expanded) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setExpanded(false);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [expanded]);
 
   useEffect(() => {
     if (chartMode !== 'tradingview') return;
@@ -60,7 +95,7 @@ export function TradingViewChart({
     script.innerHTML = JSON.stringify({
       autosize: true,
       symbol: asset.tvSymbol,
-      interval: '5',
+      interval: TV_INTERVAL[chartTf],
       timezone: 'Asia/Tehran',
       theme: 'dark',
       style: '1',
@@ -81,37 +116,108 @@ export function TradingViewChart({
     return () => {
       container.innerHTML = '';
     };
-  }, [asset.tvSymbol, chartMode]);
+  }, [asset.tvSymbol, chartMode, chartTf]);
 
-  return (
-    <section
-      aria-label={`نمودار زنده و پیش‌بینی ۵ دقیقه‌ای ${asset.label}`}
-      className="flex h-[460px] flex-col overflow-hidden rounded-xl border border-[#1E293B] bg-[#111827]/80 backdrop-blur-md lg:h-full lg:min-h-[560px]"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E293B] px-4 py-2">
-        <div className="flex items-center gap-2 text-xs text-slate-300">
-          {chartMode === 'quant' ? (
-            <TrendingUp className="h-4 w-4 text-emerald-400" />
-          ) : (
-            <BarChart3 className="h-4 w-4 text-emerald-400" />
-          )}
-          <span className="font-medium">
-            {chartMode === 'quant' ? 'نمودار پیش‌بینی کندل بعدی' : 'نمودار زنده TradingView'}
-          </span>
-          <span className="text-slate-600" aria-hidden="true">
-            ·
-          </span>
-          <span dir="ltr" className="font-mono text-slate-400">
-            {asset.label} · 5m
-          </span>
+  const showNeon = chartTf === '5m' && chartMode === 'quant';
+
+  const chartBody = (
+    <div className="relative flex-1 bg-[#090D16]">
+      {chartMode === 'quant' ? (
+        tfCandles.length > 0 ? (
+          <QuantPredictionChart
+            asset={asset}
+            candles={tfCandles}
+            prediction={chartTf === '5m' ? prediction : null}
+            remainingSeconds={remainingSeconds}
+            variant={chartTf === '5m' ? 'prediction' : 'candles'}
+            tfLabel={chartTf}
+          />
+        ) : (
+          <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-xs text-slate-400">
+            <BarChart3 className="h-7 w-7 text-slate-500" />
+            <p>در حال دریافت کندل‌های {chartTf}…</p>
+          </div>
+        )
+      ) : widgetError ? (
+        <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-sm text-slate-400">
+          <BarChart3 className="h-8 w-8 text-slate-500" />
+          <p>امکان بارگذاری ویجت TradingView در این شبکه وجود ندارد.</p>
+        </div>
+      ) : (
+        <div
+          ref={containerRef}
+          key={`${asset.tvSymbol}-${chartTf}`}
+          className="tradingview-widget-container h-full w-full"
+        />
+      )}
+
+      {/* Optimized Canvas Overlay rendering smooth Bézier trajectory with Neon Glow & Fade-in/out */}
+      {showNeon && (
+        <BezierNeonOverlay
+          asset={asset}
+          candles={mergedCandles}
+          prediction={prediction}
+          remainingSeconds={remainingSeconds}
+          mode={chartMode}
+          visible={showNeonOverlay}
+        />
+      )}
+    </div>
+  );
+
+  const chartHeader = (
+    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E293B] px-3 py-2 sm:px-4">
+      <div className="flex min-w-0 items-center gap-2 text-xs text-slate-300">
+        {chartMode === 'quant' ? (
+          <TrendingUp className="h-4 w-4 shrink-0 text-emerald-400" />
+        ) : (
+          <BarChart3 className="h-4 w-4 shrink-0 text-emerald-400" />
+        )}
+        <span className="whitespace-nowrap font-medium">
+          {chartMode === 'quant' ? 'نمودار پیش‌بینی کندل بعدی' : 'نمودار زنده TradingView'}
+        </span>
+        <span className="hidden text-slate-600 sm:inline" aria-hidden="true">
+          ·
+        </span>
+        <span dir="ltr" className="hidden whitespace-nowrap font-mono text-slate-400 sm:inline">
+          {asset.label}
+        </span>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        {/* v2.3.0 — انتخابگر تایم‌فریم چارت: 1m / 5m / 15m / 1H */}
+        <div
+          role="group"
+          aria-label="انتخاب تایم‌فریم نمودار"
+          className="flex items-center gap-0.5 rounded-lg border border-[#1E293B] bg-[#090D16] p-0.5"
+        >
+          {TF_LIST.map((tf) => (
+            <button
+              key={tf.key}
+              type="button"
+              onClick={() => setChartTf(tf.key)}
+              aria-pressed={chartTf === tf.key}
+              title={`نمودار تایم‌فریم ${tf.label}${
+                tf.key !== '5m' ? ' — بدون پیش‌بینی، صرفاً دید تایم‌فریم بالاتر' : ''
+              }`}
+              className={`rounded-md px-2 py-1 font-mono text-[11px] font-semibold transition-colors ${
+                chartTf === tf.key
+                  ? 'bg-emerald-500/15 text-emerald-300'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              {tf.label}
+            </button>
+          ))}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Neon Canvas Trajectory Overlay Toggle */}
+        {/* Neon Canvas Trajectory Overlay Toggle — فقط روی 5m معنا دارد */}
+        {showNeon && (
           <button
             type="button"
             onClick={() => setShowNeonOverlay((prev) => !prev)}
             aria-pressed={showNeonOverlay}
+            title="پوشش مسیر نئون روی پیش‌بینی کندل بعدی (تزئینی)"
             className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
               showNeonOverlay
                 ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-300'
@@ -123,69 +229,75 @@ export function TradingViewChart({
             ) : (
               <EyeOff className="h-3.5 w-3.5" />
             )}
-            <span>مسیر نئون</span>
+            <span className="hidden sm:inline">مسیر نئون</span>
           </button>
-
-          {/* Chart Mode Switcher */}
-          <div className="flex items-center gap-1 rounded-lg border border-[#1E293B] bg-[#090D16] p-0.5">
-            <button
-              type="button"
-              onClick={() => setChartMode('quant')}
-              className={`inline-flex items-center gap-1 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                chartMode === 'quant'
-                  ? 'bg-emerald-500/15 text-emerald-300'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <Activity className="h-3 w-3" />
-              <span>پیش‌بینی روی چارت</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setChartMode('tradingview')}
-              className={`whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                chartMode === 'tradingview'
-                  ? 'bg-slate-800 text-slate-100'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              TradingView
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <div className="relative flex-1 bg-[#090D16]">
-        {chartMode === 'quant' ? (
-          <QuantPredictionChart
-            asset={asset}
-            candles={mergedCandles}
-            prediction={prediction}
-            remainingSeconds={remainingSeconds}
-          />
-        ) : widgetError ? (
-          <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-sm text-slate-400">
-            <BarChart3 className="h-8 w-8 text-slate-500" />
-            <p>امکان بارگذاری ویجت TradingView در این شبکه وجود ندارد.</p>
-          </div>
-        ) : (
-          <div
-            ref={containerRef}
-            key={asset.tvSymbol}
-            className="tradingview-widget-container h-full w-full"
-          />
         )}
 
-        {/* Optimized Canvas Overlay rendering smooth Bézier trajectory with Neon Glow & Fade-in/out */}
-        <BezierNeonOverlay
-          asset={asset}
-          candles={mergedCandles}
-          prediction={prediction}
-          remainingSeconds={remainingSeconds}
-          mode={chartMode}
-          visible={showNeonOverlay}
-        />
+        {/* Chart Mode Switcher */}
+        <div className="flex items-center gap-1 rounded-lg border border-[#1E293B] bg-[#090D16] p-0.5">
+          <button
+            type="button"
+            onClick={() => setChartMode('quant')}
+            className={`inline-flex items-center gap-1 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+              chartMode === 'quant'
+                ? 'bg-emerald-500/15 text-emerald-300'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Activity className="h-3 w-3" />
+            <span>پیش‌بینی</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setChartMode('tradingview')}
+            className={`whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+              chartMode === 'tradingview'
+                ? 'bg-slate-800 text-slate-100'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            TradingView
+          </button>
+        </div>
+
+        {/* v2.3.0 — تمام‌صفحه: چارت با همان کیفیت وکتور در اندازهٔ کامل باز می‌شود (Escape = بستن) */}
+        <button
+          type="button"
+          onClick={() => setExpanded((prev) => !prev)}
+          aria-pressed={expanded}
+          title={expanded ? 'بازگشت از تمام‌صفحه (Escape)' : 'نمایش چارت در تمام‌صفحه — بدون افت کیفیت'}
+          className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#1E293B] bg-[#090D16] text-slate-400 transition-colors hover:border-slate-700 hover:text-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+        >
+          {expanded ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+        </button>
       </div>
+    </div>
+  );
+
+  const sectionClass = `flex flex-col overflow-hidden rounded-xl border border-[#1E293B] bg-[#111827]/80 backdrop-blur-md ${
+    expanded
+      ? 'h-full w-full'
+      : 'h-[400px] sm:h-[460px] lg:h-full lg:min-h-[520px] xl:min-h-[560px]'
+  }`;
+
+  if (expanded) {
+    return (
+      <div className="fixed inset-0 z-50 flex flex-col bg-[#090D16]/97 p-2 backdrop-blur-md sm:p-4">
+        <section aria-label={`نمودار تمام‌صفحه ${asset.label}`} className={sectionClass}>
+          {chartHeader}
+          {chartBody}
+        </section>
+        <p className="mt-2 shrink-0 text-center text-[11px] text-slate-500">
+          برای بستن، کلید Escape یا دکمهٔ بالا را بزنید
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <section aria-label={`نمودار زنده و پیش‌بینی ۵ دقیقه‌ای ${asset.label}`} className={sectionClass}>
+      {chartHeader}
+      {chartBody}
     </section>
   );
 }

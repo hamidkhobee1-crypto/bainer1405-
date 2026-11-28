@@ -6,7 +6,6 @@ import { CountdownTimer } from './components/CountdownTimer';
 import { Header } from './components/Header';
 import { SignalCard } from './components/SignalCard';
 import { SignalHistoryTable } from './components/SignalHistoryTable';
-import { TimerPanel } from './components/TimerPanel';
 import { TradingViewChart } from './components/TradingViewChart';
 import { ASSET_MAP, ASSETS, FIVE_MINUTES_MS } from './constants/assets';
 import {
@@ -37,6 +36,7 @@ import {
   fetchHigherTimeframes,
   fetchLiveTickers,
   fetchMarketCandles,
+  type HigherTimeframes,
 } from './services/marketData';
 import { fetchCvdSnapshot, fetchDepthSnapshot } from './services/orderFlow';
 import {
@@ -62,7 +62,6 @@ import { playSignalChime, unlockAudioContext } from './utils/audio';
 
 const STORAGE_SIGNALS_KEY = 'quant_oracle_signals_v1';
 const STORAGE_SOUND_KEY = 'quant_oracle_sound_v1';
-const STORAGE_RESCAN_KEY = 'quant_oracle_rescan_v1';
 
 function loadLayerStats(assetId: AssetId): LayerStatsMap {
   try {
@@ -95,19 +94,6 @@ function mergeLayerStats(prev: LayerStatsMap, fresh: LayerStatsMap): LayerStatsM
     };
   }
   return trimLayerStats(merged);
-}
-
-const RESCAN_ALLOWED = new Set([0, 60, 180, 300, 900]);
-
-function loadStoredTimerOption(key: string, allowed: Set<number>, fallback: number): number {
-  try {
-    const raw = localStorage.getItem(key);
-    if (raw === null) return fallback;
-    const parsed = Number(raw);
-    return allowed.has(parsed) ? parsed : fallback;
-  } catch {
-    return fallback;
-  }
 }
 
 function loadStoredSignals(): SignalRecord[] {
@@ -225,18 +211,13 @@ export default function App() {
   const [streamLatencyMs, setStreamLatencyMs] = useState<number | null>(null);
   const [wfInfo, setWfInfo] = useState<Partial<Record<AssetId, WalkForwardResult>>>({});
   const [wfRunning, setWfRunning] = useState<boolean>(false);
+  // v2.3.0 — کندل‌های تایم‌فریم بالاتر (۱m/۱۵m/۱h) برای نمایش چارت؛ جهتشان از قبل در موتور لحاظ می‌شود
+  const [htfByAsset, setHtfByAsset] = useState<Partial<Record<AssetId, HigherTimeframes>>>({});
 
   const newsEventsRef = useRef<CalendarEvent[] | undefined>(undefined);
   const streamLatencyRef = useRef<number | null>(null);
   const backtestCacheRef = useRef<Map<AssetId, { key: number; result: BacktestResult }>>(new Map());
   const wfCacheRef = useRef<Map<AssetId, { key: number; result: WalkForwardResult }>>(new Map());
-
-  // ---- تایمرهای عملیاتی ----
-  const [sessionStartMs] = useState<number>(() => Date.now());
-  const [rescanIntervalSec, setRescanIntervalSec] = useState<number>(() =>
-    loadStoredTimerOption(STORAGE_RESCAN_KEY, RESCAN_ALLOWED, 0)
-  );
-  const [lastRescanAt, setLastRescanAt] = useState<number>(() => Date.now());
 
   const candlesCacheRef = useRef<Partial<Record<AssetId, Candle[]>>>({});
   const closedKlinesRef = useRef<Record<string, Candle>>({});
@@ -288,19 +269,6 @@ export default function App() {
       // Ignore storage quota errors
     }
   }, [soundEnabled]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_RESCAN_KEY, String(rescanIntervalSec));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [rescanIntervalSec]);
-
-  // تغییر گزینه‌ها چرخهٔ شمارش همان تایمر را از نو آغاز می‌کند
-  useEffect(() => {
-    setLastRescanAt(Date.now());
-  }, [rescanIntervalSec]);
 
   const activeAsset = ASSET_MAP[selectedAssetId];
 
@@ -513,6 +481,8 @@ export default function App() {
           fetchHigherTimeframes(assetId),
           fetchDepthSnapshot(assetId),
         ]);
+        // v2.3.0 — HTF برای نمایش چارت در تایم‌فریم‌های ۱m/۱۵m/۱h (رأی جهت در موتور مستقل از UI است)
+        setHtfByAsset((prev) => ({ ...prev, [assetId]: htf }));
         const cvd = await fetchCvdSnapshot(assetId, asset.binanceSymbol);
         const outcome = runDecision(asset, {
           candles5m: effectiveCandles,
@@ -895,12 +865,11 @@ export default function App() {
     };
   }, [scanAllAssets]);
 
-  // حلقهٔ تایمرهای عملیاتی: بازاسکن دوره‌ای + نوسازی خبر/آمار + تأخیر استریم (دقت ۱ ثانیه)
+  // حلقهٔ نوسازی: تأخیر استریم + خبر/آمار سروری هر ۵ دقیقه (دقت ۱ ثانیه)
+  // v2.3.0 — بازاسکن دستی/دورهای حذف شد: موتور در باز شدن هر کندل ۵m و تریگر رسمی 00:05 به‌طور خودکار اسکن می‌کند
   useEffect(() => {
     let newsTick = 0;
     const handleTimers = () => {
-      const now = Date.now();
-
       // نمایش تأخیر استریم (EMA در ref → flush هر ثانیه)
       if (streamLatencyRef.current !== null) {
         setStreamLatencyMs(streamLatencyRef.current);
@@ -915,22 +884,11 @@ export default function App() {
         });
         void fetchServerStats().then(setServerStats);
       }
-
-      // بازاسکن دوره‌ای — با گارد پنجرهٔ امن (۵۰ ثانیهٔ پایانی کندل / حین اسکن)
-      if (
-        rescanIntervalSec > 0 &&
-        !scanningRef.current &&
-        now - lastRescanAt >= rescanIntervalSec * 1000 &&
-        remainingSecRef.current > 50
-      ) {
-        setLastRescanAt(now);
-        scanAllAssets(false);
-      }
     };
 
     const timerTimer = window.setInterval(handleTimers, 1000);
     return () => window.clearInterval(timerTimer);
-  }, [scanAllAssets, rescanIntervalSec, lastRescanAt]);
+  }, []);
 
   // Atomic 5-minute clock loop (250ms precision)
   useEffect(() => {
@@ -1152,6 +1110,7 @@ export default function App() {
             liveCandle={activeLiveCandle}
             prediction={activePrediction}
             remainingSeconds={remainingSeconds}
+            htf={htfByAsset[selectedAssetId]}
           />
 
           <div className="flex flex-col gap-4">
@@ -1159,15 +1118,7 @@ export default function App() {
               remainingSeconds={remainingSeconds}
               lastAutoTriggerAt={lastAutoTriggerAt}
             />
-            <TimerPanel
-              nowMs={nowMs}
-              sessionStartMs={sessionStartMs}
-              scanningAll={scanningAll}
-              rescanIntervalSec={rescanIntervalSec}
-              lastRescanAt={lastRescanAt}
-              timerVote={activePrediction?.timerVote ?? null}
-              onChangeRescanInterval={setRescanIntervalSec}
-            />
+            {/* v2.3.0 — پنل نمایش تایم‌فریم‌ها از صفحه حذف شد؛ جهت هر تایم‌فریم همچنان در موتور تصمیم لحاظ می‌شود (گیت timer-direction) */}
             <SignalCard
               asset={activeAsset}
               prediction={activePrediction}

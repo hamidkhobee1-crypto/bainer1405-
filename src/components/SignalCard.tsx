@@ -51,6 +51,8 @@ export function SignalCard({
   onRecordSignal,
 }: SignalCardProps) {
   const [showLayers, setShowLayers] = useState(false);
+  // v2.3.0 — دلایل تکنیکال کشویی و پیش‌فرض بسته: صفحه خلوت می‌ماند، جزئیات در دسترس است
+  const [showReasons, setShowReasons] = useState(false);
   const [brokerPrice, setBrokerPrice] = useState('');
 
   if (!prediction) {
@@ -417,19 +419,52 @@ export function SignalCard({
           )}
         </div>
 
-        {/* Matched Technical Reasons */}
+        {/* Matched Technical Reasons — آکاردئون کشویی (v2.3.0): پیش‌فرض بسته، کاربرپسند */}
         <div className="mt-4">
-          <div className="mb-2 text-xs font-medium text-slate-300">دلایل تکنیکال هم‌سو</div>
-          <ul className="space-y-1.5">
-            {prediction.reasons.map((reason, index) => (
-              <li
-                key={index}
-                className="flex items-center justify-between rounded-md border border-[#1E293B]/80 bg-[#090D16]/45 px-3 py-1.5 text-xs text-slate-300"
-              >
-                <span>{reason}</span>
-              </li>
-            ))}
-          </ul>
+          <button
+            type="button"
+            onClick={() => setShowReasons((prev) => !prev)}
+            aria-expanded={showReasons}
+            title="جزئیات دلایل تکنیکال هم‌سو با جهت سیگنال"
+            className={`flex w-full items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
+              showReasons
+                ? 'border-emerald-500/35 bg-[#090D16]/70 text-slate-200'
+                : 'border-[#1E293B]/80 bg-[#090D16]/45 text-slate-300 hover:border-slate-700'
+            }`}
+          >
+            <span className="flex items-center gap-2">
+              <ChevronDown
+                className={`h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform duration-300 ${
+                  showReasons ? 'rotate-180' : ''
+                }`}
+              />
+              <span>دلایل تکنیکال هم‌سو</span>
+            </span>
+            <span
+              dir="ltr"
+              className="shrink-0 rounded-md border border-[#1E293B] bg-[#111827]/80 px-1.5 py-0.5 font-mono text-[10px] text-slate-400 tabular-nums"
+            >
+              {prediction.reasons.length}
+            </span>
+          </button>
+          <div
+            className={`grid transition-all duration-300 ease-in-out ${
+              showReasons ? 'mt-2 grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'
+            }`}
+          >
+            <div className="overflow-hidden">
+              <ul className="space-y-1.5">
+                {prediction.reasons.map((reason, index) => (
+                  <li
+                    key={index}
+                    className="flex items-center justify-between rounded-md border border-[#1E293B]/80 bg-[#090D16]/45 px-3 py-1.5 text-xs text-slate-300"
+                  >
+                    <span>{reason}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
         </div>
       </div>
 
