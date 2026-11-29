@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Activity, BarChart3, Eye, EyeOff, Maximize2, Minimize2, TrendingUp } from 'lucide-react';
 import { AssetConfig, Candle, QuantPrediction } from '../types/trading';
 import type { HigherTimeframes } from '../services/marketData';
@@ -6,6 +6,7 @@ import { faDigits } from '../utils/fa';
 import { describeWaitFactor } from '../utils/waitReason';
 import { BezierNeonOverlay } from './BezierNeonOverlay';
 import { QuantPredictionChart } from './QuantPredictionChart';
+import { TvLiveChart } from './TvLiveChart';
 
 interface TradingViewChartProps {
   asset: AssetConfig;
@@ -29,8 +30,6 @@ const TF_LIST: Array<{ key: ChartTf; label: string }> = [
   { key: '1h', label: '۱H' },
 ];
 
-const TV_INTERVAL: Record<ChartTf, string> = { '1m': '1', '5m': '5', '15m': '15', '1h': '60' };
-
 export function TradingViewChart({
   asset,
   candles,
@@ -43,10 +42,10 @@ export function TradingViewChart({
   const [chartMode, setChartMode] = useState<ChartMode>('quant');
   const [chartTf, setChartTf] = useState<ChartTf>('5m');
   const [expanded, setExpanded] = useState<boolean>(false);
-  // v2.3.0 — پوشش نئون تزئینی پیش‌فرض خاموش است تا چارت حرفه‌ای و خوانا بماند (دکمهٔ فعال‌سازی موجود است)
+  // پوشش نئون تزئینی حالت quant — پیش‌فرض خاموش تا چارت حرفه‌ای بماند (v2.3.0)
   const [showNeonOverlay, setShowNeonOverlay] = useState<boolean>(false);
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const [widgetError, setWidgetError] = useState(false);
+  // v2.12.0 — پوشش دقیق پیش‌بینی روی چارت TradingView — پیش‌فرض روشن (خودِ محصول)
+  const [showTvOverlay, setShowTvOverlay] = useState<boolean>(true);
 
   // Merge live WebSocket candle once at parent level so both SVG chart and Canvas overlay share identical candle arrays
   const mergedCandles = useMemo(() => {
@@ -80,59 +79,12 @@ export function TradingViewChart({
     return () => document.removeEventListener('keydown', onKey);
   }, [expanded]);
 
-  // v2.10.0 — درخواست کاربر: «چارت پیش‌بینی باید با تریدینگ‌ویو هم نمایش داده بشود»
-  // ورود به حالت TradingView به‌طور خودکار پوشش پیش‌بینی را روشن می‌کند (کاربر می‌تواند خاموش کند)
-  useEffect(() => {
-    if (chartMode === 'tradingview') setShowNeonOverlay(true);
-  }, [chartMode]);
-
-  useEffect(() => {
-    if (chartMode !== 'tradingview') return;
-    const container = containerRef.current;
-    if (!container) return;
-
-    setWidgetError(false);
-    container.innerHTML = '';
-
-    const widgetHost = document.createElement('div');
-    widgetHost.className = 'tradingview-widget-container__widget h-full w-full';
-    container.appendChild(widgetHost);
-
-    const script = document.createElement('script');
-    script.src = 'https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js';
-    script.type = 'text/javascript';
-    script.async = true;
-    script.onerror = () => setWidgetError(true);
-    script.innerHTML = JSON.stringify({
-      autosize: true,
-      symbol: asset.tvSymbol,
-      interval: TV_INTERVAL[chartTf],
-      timezone: 'Asia/Tehran',
-      theme: 'dark',
-      style: '1',
-      locale: 'en',
-      backgroundColor: '#090D16',
-      gridColor: 'rgba(30, 41, 59, 0.55)',
-      allow_symbol_change: false,
-      calendar: false,
-      hide_side_toolbar: false,
-      hide_top_toolbar: false,
-      save_image: false,
-      withdateranges: true,
-      support_host: 'https://www.tradingview.com',
-    });
-
-    container.appendChild(script);
-
-    return () => {
-      container.innerHTML = '';
-    };
-  }, [asset.tvSymbol, chartMode, chartTf]);
-
   const showNeon = chartTf === '5m' && chartMode === 'quant';
-  // v2.10.0 — پوشش پیش‌بینی در حالت TradingView هم فعال می‌شود (مسیر بزیه + مخروط پراکندگی + کارت جهت)
-  const showTvOverlay = chartMode === 'tradingview' && !widgetError;
-  // HUD دقیق موتور — تراز کانواس روی iframe شخص ثالث تقریبی است؛ اعداد رسمی فقط اینجا
+  // v2.12.0 — پوشش پیش‌بینی فقط روی تایم‌فریمِ هم‌پریود با سیگنال معنا دارد
+  const overlayTfKey: ChartTf = signalPeriodMs === 900_000 ? '15m' : '5m';
+  const tvOverlayActive = chartTf === overlayTfKey;
+
+  // HUD دقیق موتور — آینهٔ متنی کارت سیگنال زیر چارت TradingView
   const entryStr = prediction
     ? prediction.entryPrice.toLocaleString('en-US', {
         minimumFractionDigits: asset.decimals,
@@ -153,10 +105,9 @@ export function TradingViewChart({
         : undefined
       : undefined;
 
-  // v2.6.0 — شبیه‌ساز کندل بعدی برای تایم‌فریم‌های 5m و 15m (درخواست کاربر: «چرا در ۱۵ دقیقه شبیه‌ساز نیست؟»)
+  // v2.6.0 — شبیه‌ساز کندل بعدی برای تایم‌فریم‌های 5m و 15m در حالت پیش‌بینی
   const simTf = chartTf === '5m' || chartTf === '15m';
   const simHorizonMs = chartTf === '15m' ? 900_000 : 300_000;
-  // زمان‌سنج داخل چارت فقط وقتی معنا دارد که پریود سیگنال با تایم‌فریم چارت یکی باشد
   const timerSynced = simHorizonMs === signalPeriodMs;
   const signalTfLabel = signalPeriodMs === 900_000 ? '۱۵m' : '۵m';
   const simNote =
@@ -165,7 +116,6 @@ export function TradingViewChart({
           chartTf === '15m' ? '۱۵m' : '۵m'
         } بگذارید`
       : undefined;
-  // برچسب فارسی تایم‌فریم برای نوار چارت (v2.6.0 — ارقام فارسی)
   const tfLabelFa = TF_LIST.find((t) => t.key === chartTf)?.label ?? chartTf;
 
   const chartBody = (
@@ -190,46 +140,36 @@ export function TradingViewChart({
             <p>در حال دریافت کندل‌های {tfLabelFa}…</p>
           </div>
         )
-      ) : widgetError ? (
-        <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-sm text-slate-400">
-          <BarChart3 className="h-8 w-8 text-slate-500" />
-          <p>امکان بارگذاری ویجت TradingView در این شبکه وجود ندارد.</p>
-        </div>
       ) : (
-        <div
-          ref={containerRef}
-          key={`${asset.tvSymbol}-${chartTf}`}
-          className="tradingview-widget-container h-full w-full"
+        /* v2.12.0 — چارت زنده با موتور رسم TradingView (lightweight-charts):
+           کندل‌های واقعی فید زنده + اورلی قیمت‌دقیق (بادبزن، کندل شبح، نشان سیگنال).
+           iframe بستهٔ embed حذف شد — در آن هیچ اورلی قابل‌ترسیم نبود و «چیزی روی
+           چارت نیست» دقیقاً از همین‌جا می‌آمد. */
+        <TvLiveChart
+          asset={asset}
+          candles={tfCandles}
+          liveCandle={chartTf === '5m' ? liveCandle : undefined}
+          prediction={tvOverlayActive ? prediction : null}
+          remainingSeconds={remainingSeconds}
+          periodMs={signalPeriodMs}
+          showOverlay={showTvOverlay}
         />
       )}
 
-      {/* Optimized Canvas Overlay rendering smooth Bézier trajectory with Neon Glow & Fade-in/out */}
+      {/* پوشش نئون تزئینی حالت پیش‌بینی (SVG داخلی) */}
       {showNeon && (
         <BezierNeonOverlay
           asset={asset}
           candles={mergedCandles}
           prediction={prediction}
           remainingSeconds={remainingSeconds}
-          mode={chartMode}
           visible={showNeonOverlay}
           periodMs={signalPeriodMs}
         />
       )}
 
-      {/* v2.10.0 — پیش‌بینی روی چارت واقعی TradingView: پوشش هنری + HUD دقیق اعداد موتور */}
-      {showTvOverlay && (
-        <BezierNeonOverlay
-          asset={asset}
-          candles={tfCandles}
-          prediction={prediction}
-          remainingSeconds={remainingSeconds}
-          mode="tradingview"
-          visible={showNeonOverlay}
-          periodMs={signalPeriodMs}
-          tfLabel={tfLabelFa}
-        />
-      )}
-      {showTvOverlay && (
+      {/* v2.12.0 — HUD دقیق اعداد موتور زیر چارت TradingView */}
+      {chartMode === 'tradingview' && (
         <div className="pointer-events-none absolute inset-x-2 bottom-2 z-30 rounded-xl border border-[#1E293B]/80 bg-[#090D16]/88 px-3 py-2 backdrop-blur-md">
           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
             <div className="flex flex-wrap items-center gap-2">
@@ -270,7 +210,7 @@ export function TradingViewChart({
             </div>
           </div>
 
-          {/* v2.11.0 — ردیف دوم HUD: آینهٔ کارت سیگنال روی چارت تریدینگ‌ویو (درخواست کاربر) */}
+          {/* ردیف دوم HUD: آینهٔ کارت سیگنال (سشن / چرا WAIT) */}
           {prediction && (
             <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-[#1E293B]/60 pt-1">
               {prediction.direction === 'WAIT' && prediction.thresholdInfo ? (
@@ -315,7 +255,7 @@ export function TradingViewChart({
           )}
 
           <p className="mt-1 text-[10px] leading-3 text-slate-500">
-            پنجرهٔ شبیه‌ساز کندل با مقیاس داخلی مستقل رسم می‌شود — اعداد دقیق تصمیم موتور در همین نوار
+            پوشش پیش‌بینی با مقیاس واقعی چارت رسم می‌شود — اعداد دقیق تصمیم موتور در همین نوار
           </p>
         </div>
       )}
@@ -342,7 +282,7 @@ export function TradingViewChart({
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        {/* v2.3.0 — انتخابگر تایم‌فریم چارت: 1m / 5m / 15m / 1H */}
+        {/* انتخابگر تایم‌فریم چارت: 1m / 5m / 15m / 1H */}
         <div
           role="group"
           aria-label="انتخاب تایم‌فریم نمودار"
@@ -355,7 +295,7 @@ export function TradingViewChart({
               onClick={() => setChartTf(tf.key)}
               aria-pressed={chartTf === tf.key}
               title={`نمودار تایم‌فریم ${tf.label}${
-                tf.key !== '5m' ? ' — بدون پیش‌بینی، صرفاً دید تایم‌فریم بالاتر' : ''
+                tf.key !== overlayTfKey ? ' — بدون پوشش پیش‌بینی، صرفاً دید تایم‌فریم' : ''
               }`}
               className={`rounded-md px-2 py-1 font-mono text-[11px] font-semibold transition-colors ${
                 chartTf === tf.key
@@ -368,33 +308,35 @@ export function TradingViewChart({
           ))}
         </div>
 
-        {/* Neon Canvas Trajectory Overlay Toggle — v2.10.0: در حالت TradingView هم (پوشش پیش‌بینی) */}
-        {(showNeon || showTvOverlay) && (
-          <button
-            type="button"
-            onClick={() => setShowNeonOverlay((prev) => !prev)}
-            aria-pressed={showNeonOverlay}
-            title={
-              showTvOverlay
-                ? 'نمایش/پنهان‌سازی شبیه‌ساز کندل روی چارت تریدینگ‌ویو'
-                : 'پوشش مسیر نئون روی پیش‌بینی کندل بعدی (تزئینی)'
-            }
-            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
-              showNeonOverlay
-                ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-300'
-                : 'border-[#1E293B] bg-[#090D16] text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            {showNeonOverlay ? (
-              <Eye className="h-3.5 w-3.5" />
-            ) : (
-              <EyeOff className="h-3.5 w-3.5" />
-            )}
-            <span className="hidden sm:inline">
-              {showTvOverlay ? 'شبیه‌ساز کندل' : 'مسیر نئون'}
-            </span>
-          </button>
-        )}
+        {/* Toggle پوشش — برچسب بر اساس حالت فعلی چارت */}
+        <button
+          type="button"
+          onClick={() =>
+            chartMode === 'tradingview'
+              ? setShowTvOverlay((prev) => !prev)
+              : setShowNeonOverlay((prev) => !prev)
+          }
+          aria-pressed={chartMode === 'tradingview' ? showTvOverlay : showNeonOverlay}
+          title={
+            chartMode === 'tradingview'
+              ? 'نمایش/پنهان‌سازی پوشش پیش‌بینی روی چارت (بادبزن + کندل شبح + نشان سیگنال)'
+              : 'پوشش مسیر نئون روی پیش‌بینی کندل بعدی (تزئینی)'
+          }
+          className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
+            (chartMode === 'tradingview' ? showTvOverlay : showNeonOverlay)
+              ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-300'
+              : 'border-[#1E293B] bg-[#090D16] text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          {(chartMode === 'tradingview' ? showTvOverlay : showNeonOverlay) ? (
+            <Eye className="h-3.5 w-3.5" />
+          ) : (
+            <EyeOff className="h-3.5 w-3.5" />
+          )}
+          <span className="hidden sm:inline">
+            {chartMode === 'tradingview' ? 'پوشش پیش‌بینی' : 'مسیر نئون'}
+          </span>
+        </button>
 
         {/* Chart Mode Switcher */}
         <div className="flex items-center gap-1 rounded-lg border border-[#1E293B] bg-[#090D16] p-0.5">
@@ -423,7 +365,7 @@ export function TradingViewChart({
           </button>
         </div>
 
-        {/* v2.3.0 — تمام‌صفحه: چارت با همان کیفیت وکتور در اندازهٔ کامل باز می‌شود (Escape = بستن) */}
+        {/* تمام‌صفحه: Escape = بستن */}
         <button
           type="button"
           onClick={() => setExpanded((prev) => !prev)}

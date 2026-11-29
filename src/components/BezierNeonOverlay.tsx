@@ -1,52 +1,20 @@
 import { memo, useEffect, useMemo, useRef } from 'react';
 import { AssetConfig, Candle, QuantPrediction } from '../types/trading';
+import { computeProjection } from '../utils/projection';
 
 interface BezierNeonOverlayProps {
   asset: AssetConfig;
   candles: Candle[];
   prediction: QuantPrediction | null;
   remainingSeconds: number;
-  mode: 'quant' | 'tradingview';
   visible: boolean;
-  /** v2.10.0 — پریود رسمی سیگنال (۵m یا ۱۵m) برای حلقهٔ پیشرفت، خطوط افق و برچسب بسته‌شدن — قبلاً ۳۰۰s هاردکد بود */
+  /** v2.10.0 — پریود رسمی سیگنال (۵m یا ۱۵m) برای حلقهٔ پیشرفت — قبلاً ۳۰۰s هاردکد بود */
   periodMs?: number;
-  /** v2.12.0 — برچسب فارسی تایم‌فریم چارت برای عنوان پنجرهٔ شبیه‌ساز */
-  tfLabel?: string;
 }
 
 interface Point2D {
   x: number;
   y: number;
-}
-
-/** v2.12.0 — کندل مینیاتوری داخل پنجرهٔ شبیه‌ساز */
-interface TvInsetCandle {
-  x: number;
-  bodyTop: number;
-  bodyBottom: number;
-  wickTop: number;
-  wickBottom: number;
-  up: boolean;
-}
-
-/** v2.12.0 — پنجرهٔ شبیه‌ساز کندل با مقیاس داخلی مستقل روی چارت TradingView */
-interface TvInsetScene {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-  plotX: number;
-  plotY: number;
-  plotW: number;
-  plotH: number;
-  bodyW: number;
-  entryY: number;
-  targetY: number;
-  candles: TvInsetCandle[];
-  ghost: { x: number; w: number; bodyTop: number; bodyBottom: number; wickTop: number; wickBottom: number };
-  entryLabel: string;
-  targetLabel: string;
-  title: string;
 }
 
 interface CachedScene {
@@ -60,35 +28,9 @@ interface CachedScene {
   plotBottomY: number;
   splineSamples: Point2D[];
   mainPath: Path2D;
-  conePath: Path2D | null;
-  upperFilamentPath: Path2D | null;
-  lowerFilamentPath: Path2D | null;
-  horizonLines: Array<{ x: number; topY: number; bottomY: number; label: string; isLast: boolean }>;
-  /** v2.11.0 — کندل شبح روی چارت TradingView (بدنه ورود→هدف + فتیله پروژکسیون) */
-  ghost: { x: number; w: number; bodyTop: number; bodyBottom: number; wickTop: number; wickBottom: number } | null;
-  /** v2.11.0 — برچسب قیمت ورود دقیق */
-  entryLabel: string;
-  /** v2.12.0 — پنجرهٔ شبیه‌ساز (فقط TradingView؛ در حالت quant همیشه null) */
-  inset: TvInsetScene | null;
 }
 
 const SPLINE_SAMPLE_COUNT = 48;
-
-function computeATR14(candles: Candle[]): number {
-  if (candles.length < 2) return 0;
-  const slice = candles.slice(-15);
-  let trSum = 0;
-  for (let i = 1; i < slice.length; i++) {
-    const cur = slice[i];
-    const prevClose = slice[i - 1].close;
-    trSum += Math.max(
-      cur.high - cur.low,
-      Math.abs(cur.high - prevClose),
-      Math.abs(cur.low - prevClose)
-    );
-  }
-  return trSum / Math.max(1, slice.length - 1);
-}
 
 function evalCubicBezier(p0: Point2D, p1: Point2D, p2: Point2D, p3: Point2D, t: number): Point2D {
   const inv = 1 - t;
@@ -133,15 +75,20 @@ function sampleLookup(samples: Point2D[], u: number): Point2D {
   };
 }
 
+/**
+ * BezierNeonOverlay — پوشش مسیر نئونِ حالت «پیش‌بینی» (چارت SVG داخلی).
+ * v2.12.0: شاخهٔ TradingView حذف شد — اورلی چارت TradingView حالا در
+ * TvLiveChart با مختصات واقعیِ موتور رسم lightweight-charts رندر می‌شود؛
+ * اینجا فقط حالت quant رسم می‌شود و ریاضیات ورود/هدف از projection.ts مشترک
+ * خوانده می‌شود تا هر دو چارت همیشه یک پروژکشن داشته باشند.
+ */
 export const BezierNeonOverlay = memo(function BezierNeonOverlay({
   asset,
   candles,
   prediction,
   remainingSeconds,
-  mode,
   visible,
   periodMs = 300_000,
-  tfLabel = '۵m',
 }: BezierNeonOverlayProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const remainingRef = useRef<number>(remainingSeconds);
@@ -163,101 +110,41 @@ export const BezierNeonOverlay = memo(function BezierNeonOverlay({
 
   const quantGeometry = useMemo(() => {
     if (!prediction || candles.length < 2) return null;
+    const proj = computeProjection(asset, candles, prediction);
+    if (!proj) return null;
 
     const visibleCandles = candles.slice(-30);
-    const last = visibleCandles[visibleCandles.length - 1];
-    const atr14 = computeATR14(candles);
-    const safeAtr = Math.max(atr14, last.close * asset.volatility * 0.8);
-
-    const direction = prediction.direction;
-    const confidence = prediction.confidence;
-    const scoreDiff = Math.abs(prediction.callScore - prediction.putScore);
-
-    const confNorm = Math.min(1, Math.max(0, (confidence - 50) / 36));
-    const edgeNorm = Math.min(1, scoreDiff / 45);
-    const intensity = Math.min(1, Math.max(0.22, confNorm * 0.65 + edgeNorm * 0.35));
-
-    const atrLayer = prediction.layers.find((l) => l.id === 'atr');
-    const atrRatio = atrLayer ? parseFloat(atrLayer.metricValue) || 1 : 1;
-
-    const fisherLayer = prediction.layers.find((l) => l.id === 'fisher');
-    const fisherVal = fisherLayer ? parseFloat(fisherLayer.metricValue) || 0 : 0;
-
-    const open = last.close;
-    const strength = 0.48 + intensity * 0.62;
-    let targetClose = open;
-    let projHigh = open + safeAtr * 0.22;
-    let projLow = open - safeAtr * 0.22;
-
-    if (direction === 'CALL') {
-      targetClose = open + safeAtr * strength;
-      projHigh = targetClose + safeAtr * 0.28;
-      projLow = open - safeAtr * 0.16;
-    } else if (direction === 'PUT') {
-      targetClose = open - safeAtr * strength;
-      projLow = targetClose - safeAtr * 0.28;
-      projHigh = open + safeAtr * 0.16;
-    }
-
-    const zoneTop = projHigh + safeAtr * 0.14;
-    const zoneBottom = projLow - safeAtr * 0.14;
-
     let minP = Infinity;
     let maxP = -Infinity;
     for (const c of visibleCandles) {
       if (c.low < minP) minP = c.low;
       if (c.high > maxP) maxP = c.high;
     }
-    minP = Math.min(minP, zoneBottom);
-    maxP = Math.max(maxP, zoneTop);
+    minP = Math.min(minP, proj.zoneBottom);
+    maxP = Math.max(maxP, proj.zoneTop);
 
     const span = Math.max(maxP - minP, 1e-8);
-    const domainMin = minP - span * 0.12;
-    const domainMax = maxP + span * 0.14;
 
     return {
       assetId: asset.id,
       visibleCount: visibleCandles.length,
-      open,
-      targetClose,
-      zoneTop,
-      zoneBottom,
-      domainMin,
-      domainMax,
-      safeAtr,
-      atrRatio,
-      direction,
-      confidence,
-      intensity,
-      fisherVal,
-      decimals: asset.decimals,
-      projHigh,
-      projLow,
-      entryLabel: open.toLocaleString('en-US', {
-        minimumFractionDigits: asset.decimals,
-        maximumFractionDigits: asset.decimals,
-      }),
-      targetPriceLabel: targetClose.toLocaleString('en-US', {
-        minimumFractionDigits: asset.decimals,
-        maximumFractionDigits: asset.decimals,
-      }),
-      atrLabel: `ATR14: ${safeAtr.toFixed(asset.decimals)} · Intensity ${Math.round(
-        intensity * 100
-      )}%`,
+      ...proj,
+      domainMin: minP - span * 0.12,
+      domainMax: maxP + span * 0.14,
     };
-  }, [prediction, candles, asset.id, asset.volatility, asset.decimals]);
+  }, [prediction, candles, asset]);
 
-  // Smooth fade-in on asset, direction, or mode change
+  // Smooth fade-in on asset or direction change
   useEffect(() => {
     if (!quantGeometry) return;
-    const sig = `${quantGeometry.assetId}-${quantGeometry.direction}-${mode}`;
+    const sig = `${quantGeometry.assetId}-${quantGeometry.direction}`;
     if (signatureRef.current !== sig) {
       signatureRef.current = sig;
       if (visibleRef.current) {
         masterAlphaRef.current = Math.min(masterAlphaRef.current, 0.12);
       }
     }
-  }, [quantGeometry, mode]);
+  }, [quantGeometry]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -266,10 +153,8 @@ export const BezierNeonOverlay = memo(function BezierNeonOverlay({
     const ctx = canvas.getContext('2d', { alpha: true });
     if (!ctx) return;
 
-    // v2.10.0 — پریود رسمی سیگنال به‌جای ۵ دقیقهٔ هاردکد (سازگار با سیگنال ۱۵m)
+    // پریود رسمی سیگنال به‌جای ۵ دقیقهٔ هاردکد (سازگار با سیگنال ۱۵m)
     const periodSecs = Math.max(60, periodMs / 1000);
-    const gridMs = Math.max(60_000, periodMs);
-    const horizonStepMin = Math.max(1, Math.round(gridMs / 300_000));
 
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     let rafId = 0;
@@ -278,188 +163,43 @@ export const BezierNeonOverlay = memo(function BezierNeonOverlay({
     let height = 0;
     let lastTs = performance.now();
     let cachedScene: CachedScene | null = null;
-    let cachedBucket = -1;
-    let cachedNextCloseStr = '';
 
-    // v2.12.0 — پنجرهٔ شبیه‌ساز کندل با مقیاس داخلی مستقل؛ جایگزین مسیر تقریبی روی iframe بستهٔ TV
-    // (ویجت embed قیمت‌مقیاس واقعی را لو نمی‌دهد؛ پنجرهٔ مستقل همیشه دقیق و قابل‌اعتماد است)
-    const buildTvInsetScene = (w: number, h: number): CachedScene => {
-      const empty: CachedScene = {
-        width: w,
-        height: h,
-        p0: { x: 0, y: 0 },
-        pEnd: { x: 0, y: 0 },
-        endAngle: 0,
-        dx: 0,
-        zoneTopY: 0,
-        plotBottomY: 0,
-        splineSamples: [],
-        mainPath: new Path2D(),
-        conePath: null,
-        upperFilamentPath: null,
-        lowerFilamentPath: null,
-        horizonLines: [],
-        ghost: null,
-        entryLabel: '',
-        inset: null,
-      };
+    const buildScene = (w: number, h: number): CachedScene => {
       const g = quantGeometry;
-      if (!g || candles.length < 2) return empty;
+      const vbW = 920;
+      const vbH = 470;
+      const padTop = 76;
+      const padBottom = 38;
+      const padLeft = 18;
+      const padRight = 88;
+      const futureReserve = 148;
+      const plotW = vbW - padLeft - padRight - futureReserve;
+      const plotH = vbH - padTop - padBottom;
+      const stepX = plotW / Math.max(1, g.visibleCount);
+      const lastHistX = padLeft + (g.visibleCount - 0.5) * stepX;
+      const projX = lastHistX + stepX * 2.15;
 
-      const insetW = Math.min(356, Math.max(286, Math.round(w * 0.34)));
-      const insetH = Math.min(214, Math.max(172, Math.round(h * 0.3)));
-      const bottomReserve = 92; // ارتفاع نوار HUD + فاصلهٔ ایمن
-      const ix = w - insetW - 86; // بیرون از محور قیمت TV (راست) و نوار ابزار چپ
-      const iy = h - bottomReserve - insetH;
-      if (ix < 56 || iy < 58 || w < 460 || h < 350) return empty;
-
-      const titleH = 26;
-      const footH = 22;
-      const plotX = ix + 10;
-      const plotY = iy + titleH + 4;
-      const plotW = insetW - 20 - 64; // سمت راست پنجره برای برچسب‌های قیمت دقیق
-      const plotH = insetH - titleH - footH - 10;
-      if (plotW < 130 || plotH < 76) return empty;
-
-      const recent = candles.slice(-14);
-      if (recent.length < 2) return empty;
-
-      let lo = Infinity;
-      let hi = -Infinity;
-      for (const c of recent) {
-        if (c.low < lo) lo = c.low;
-        if (c.high > hi) hi = c.high;
-      }
-      lo = Math.min(lo, g.zoneBottom, g.targetClose, g.open);
-      hi = Math.max(hi, g.zoneTop, g.targetClose, g.open);
-      const span = Math.max(hi - lo, 1e-9);
-      lo -= span * 0.08;
-      hi += span * 0.08;
-      const priceToY = (p: number) => plotY + (1 - (p - lo) / (hi - lo)) * plotH;
-
-      const slots = recent.length + 1.7;
-      const slot = plotW / slots;
-      const bodyW = Math.max(3, Math.min(9, slot * 0.56));
-      const insetCandles: TvInsetCandle[] = recent.map((c, i) => ({
-        x: plotX + slot * (i + 0.5) + bodyW / 2,
-        bodyTop: priceToY(Math.max(c.open, c.close)),
-        bodyBottom: priceToY(Math.min(c.open, c.close)),
-        wickTop: priceToY(c.high),
-        wickBottom: priceToY(c.low),
-        up: c.close >= c.open,
-      }));
-
-      const ghost = {
-        x: plotX + slot * (recent.length + 0.7) + bodyW / 2,
-        w: bodyW + 3,
-        bodyTop: priceToY(Math.max(g.open, g.targetClose)),
-        bodyBottom: priceToY(Math.min(g.open, g.targetClose)),
-        wickTop: priceToY(g.projHigh),
-        wickBottom: priceToY(g.projLow),
+      const startX = (lastHistX / vbW) * w;
+      const endX = (projX / vbW) * w;
+      const plotBottomY = ((vbH - padBottom) / vbH) * h;
+      const priceToY = (p: number) => {
+        const r = (p - g.domainMin) / Math.max(g.domainMax - g.domainMin, 1e-10);
+        const vbY = padTop + plotH - r * plotH;
+        return (vbY / vbH) * h;
       };
 
-      return {
-        ...empty,
-        entryLabel: g.entryLabel,
-        inset: {
-          x: ix,
-          y: iy,
-          w: insetW,
-          h: insetH,
-          plotX,
-          plotY,
-          plotW,
-          plotH,
-          bodyW,
-          entryY: priceToY(g.open),
-          targetY: priceToY(g.targetClose),
-          candles: insetCandles,
-          ghost,
-          entryLabel: g.entryLabel,
-          targetLabel: `${g.direction === 'WAIT' ? 'پروژیشن' : 'هدف'} ${g.targetPriceLabel}`,
-          title: `شبیه‌ساز کندل بعدی · ${tfLabel}`,
-        },
-      };
-    };
-
-    const buildScene = (w: number, h: number, closeLabel: string): CachedScene => {
-      if (mode === 'tradingview') {
-        return buildTvInsetScene(w, h);
-      }
-      const {
-        visibleCount,
-        open,
-        targetClose,
-        zoneTop,
-        zoneBottom,
-        domainMin,
-        domainMax,
-        atrRatio,
-        direction,
-        intensity,
-        fisherVal,
-        projHigh,
-        projLow,
-        entryLabel,
-      } = quantGeometry;
-
-      let startX: number;
-      let endX: number;
-      let plotBottomY: number;
-      let priceToY: (p: number) => number;
-
-      if (mode === 'quant') {
-        const vbW = 920;
-        const vbH = 470;
-        const padTop = 76;
-        const padBottom = 38;
-        const padLeft = 18;
-        const padRight = 88;
-        const futureReserve = 148;
-        const plotW = vbW - padLeft - padRight - futureReserve;
-        const plotH = vbH - padTop - padBottom;
-        const stepX = plotW / Math.max(1, visibleCount);
-        const lastHistX = padLeft + (visibleCount - 0.5) * stepX;
-        const projX = lastHistX + stepX * 2.15;
-
-        startX = (lastHistX / vbW) * w;
-        endX = (projX / vbW) * w;
-        plotBottomY = ((vbH - padBottom) / vbH) * h;
-        priceToY = (p: number) => {
-          const r = (p - domainMin) / Math.max(domainMax - domainMin, 1e-10);
-          const vbY = padTop + plotH - r * plotH;
-          return (vbY / vbH) * h;
-        };
-      } else {
-        const plotTop = 52;
-        plotBottomY = h - 38;
-        const plotHeight = Math.max(100, plotBottomY - plotTop);
-        const tvRightMargin = 78;
-
-        endX = Math.max(180, w - tvRightMargin - 28);
-        startX = Math.max(90, endX - Math.min(155, w * 0.19));
-
-        priceToY = (p: number) => {
-          const r = (p - domainMin) / Math.max(domainMax - domainMin, 1e-10);
-          return plotTop + plotHeight - r * plotHeight;
-        };
-      }
-
-      const startY = priceToY(open);
-      const endY = priceToY(targetClose);
-      const zoneTopY = priceToY(zoneTop);
-      const zoneBotY = priceToY(zoneBottom);
-
-      // v2.12.0 — کندل شبح فقط در پنجرهٔ شبیه‌ساز TV ساخته می‌شود (buildTvInsetScene)
-      const ghost = null;
+      const startY = priceToY(g.open);
+      const endY = priceToY(g.targetClose);
 
       const dx = endX - startX;
       const dy = endY - startY;
-      const retestSign = direction === 'CALL' ? 1 : direction === 'PUT' ? -1 : Math.sin(fisherVal);
+      const retestSign =
+        g.direction === 'CALL' ? 1 : g.direction === 'PUT' ? -1 : Math.sin(g.fisherVal);
       const retestDepth =
-        direction === 'WAIT'
-          ? Math.sin(fisherVal) * 6
-          : Math.min(28, Math.max(8, Math.abs(dy) * (0.24 + (1 - intensity) * 0.1))) * retestSign;
+        g.direction === 'WAIT'
+          ? Math.sin(g.fisherVal) * 6
+          : Math.min(28, Math.max(8, Math.abs(dy) * (0.24 + (1 - g.intensity) * 0.1))) *
+            retestSign;
 
       const p0: Point2D = { x: startX, y: startY };
       const pMid: Point2D = {
@@ -491,12 +231,6 @@ export const BezierNeonOverlay = memo(function BezierNeonOverlay({
       const tan = evalCubicBezierTangent(pMid, b1, b2, pEnd, 0.98);
       const endAngle = Math.atan2(tan.y, tan.x);
 
-      let conePath: Path2D | null = null;
-      let upperFilamentPath: Path2D | null = null;
-      let lowerFilamentPath: Path2D | null = null;
-      const horizonLines: CachedScene['horizonLines'] = [];
-      // v2.12.0 — مخروط/خطوط افق فقط در حالت TradingView بودند که به پنجرهٔ شبیه‌ساز منتقل شدند
-
       return {
         width: w,
         height: h,
@@ -504,17 +238,10 @@ export const BezierNeonOverlay = memo(function BezierNeonOverlay({
         pEnd,
         endAngle,
         dx,
-        zoneTopY,
+        zoneTopY: priceToY(g.zoneTop),
         plotBottomY,
         splineSamples,
         mainPath,
-        conePath,
-        upperFilamentPath,
-        lowerFilamentPath,
-        horizonLines,
-        ghost,
-        entryLabel,
-        inset: null,
       };
     };
 
@@ -575,43 +302,16 @@ export const BezierNeonOverlay = memo(function BezierNeonOverlay({
         return;
       }
 
-      const nowMs = Date.now();
-      const bucket = Math.floor(nowMs / gridMs);
-      if (bucket !== cachedBucket) {
-        cachedBucket = bucket;
-        const nextCandleEnd = (bucket + 2) * gridMs;
-        cachedNextCloseStr = new Date(nextCandleEnd).toLocaleTimeString('en-GB', {
-          hour: '2-digit',
-          minute: '2-digit',
-        });
-        cachedScene = null;
+      if (
+        !cachedScene ||
+        cachedScene.width !== width ||
+        cachedScene.height !== height
+      ) {
+        cachedScene = buildScene(width, height);
       }
 
-      if (!cachedScene || cachedScene.width !== width || cachedScene.height !== height) {
-        cachedScene = buildScene(width, height, cachedNextCloseStr);
-      }
-
-      const {
-        p0,
-        pEnd,
-        endAngle,
-        plotBottomY,
-        splineSamples,
-        mainPath,
-        conePath,
-        upperFilamentPath,
-        lowerFilamentPath,
-        horizonLines,
-        ghost,
-        entryLabel,
-      } = cachedScene;
-
-      const {
-        direction,
-        confidence,
-        intensity,
-        atrLabel,
-      } = quantGeometry;
+      const { p0, pEnd, endAngle, splineSamples, mainPath } = cachedScene;
+      const { direction, confidence, intensity } = quantGeometry;
 
       const remSecs = Math.max(0, Math.min(periodSecs - 1, remainingRef.current));
       const elapsedRatio = Math.min(1, Math.max(0, (periodSecs - remSecs) / periodSecs));
@@ -637,133 +337,6 @@ export const BezierNeonOverlay = memo(function BezierNeonOverlay({
 
       ctx.save();
       ctx.globalAlpha = masterAlpha;
-
-      // v2.12.0 — TradingView: پنجرهٔ شبیه‌ساز کندل با مقیاس داخلی مستقل
-      // (مسیر بزیهٔ تمام‌عرض حذف شد: مقیاس قیمت iframe بستهٔ TV در دسترس نیست و رسم تقریبی گمراه‌کننده بود)
-      if (mode === 'tradingview' && cachedScene.inset) {
-        const s = cachedScene.inset;
-        const mins = Math.floor(remSecs / 60);
-        const secs = remSecs % 60;
-        const timerBadge = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-
-        ctx.save();
-
-        // بدنهٔ پنجره
-        ctx.beginPath();
-        ctx.roundRect(s.x, s.y, s.w, s.h, 10);
-        ctx.fillStyle = 'rgba(9, 13, 22, 0.93)';
-        ctx.fill();
-        ctx.strokeStyle = `rgba(${colors.main}, ${0.55 * breathWave})`;
-        ctx.lineWidth = 1.2;
-        ctx.shadowColor = `rgba(${colors.main}, 0.5)`;
-        ctx.shadowBlur = 10;
-        ctx.stroke();
-        ctx.shadowBlur = 0;
-
-        // عنوان + نشان وضعیت (صداقت: در WAIT هیچ سیگنالی ادعا نمی‌شود)
-        ctx.textBaseline = 'middle';
-        ctx.font = '600 10.5px Vazirmatn, sans-serif';
-        ctx.textAlign = 'right';
-        ctx.fillStyle = 'rgba(203, 213, 225, 0.92)';
-        ctx.fillText(s.title, s.x + s.w - 10, s.y + 13);
-        ctx.font = '700 9.5px Vazirmatn, sans-serif';
-        ctx.textAlign = 'left';
-        if (direction === 'WAIT') {
-          ctx.fillStyle = 'rgba(252, 211, 77, 0.95)';
-          ctx.fillText('شبیه‌سازی — سیگنال صادر نشد', s.x + 10, s.y + 13);
-        } else {
-          ctx.fillStyle = `rgba(${colors.core}, 0.98)`;
-          ctx.fillText(`${direction} ${confidence}%`, s.x + 10, s.y + 13);
-        }
-
-        // خط ورود + خط هدف — دقیقاً در مقیاس داخلی پنجره
-        ctx.setLineDash([5, 4]);
-        ctx.lineWidth = 1;
-        ctx.strokeStyle = 'rgba(148, 163, 184, 0.5)';
-        ctx.beginPath();
-        ctx.moveTo(s.plotX, s.entryY);
-        ctx.lineTo(s.plotX + s.plotW, s.entryY);
-        ctx.stroke();
-        ctx.strokeStyle = `rgba(${colors.main}, ${0.62 * breathWave})`;
-        ctx.beginPath();
-        ctx.moveTo(s.plotX, s.targetY);
-        ctx.lineTo(s.plotX + s.plotW, s.targetY);
-        ctx.stroke();
-        ctx.setLineDash([]);
-
-        // برچسب‌های قیمت دقیق در لبهٔ راست پنجره — اگر خطوط نزدیک‌اند (مثل WAIT: ورود==هدف) جدا می‌شوند
-        const labelGap = 8;
-        const linesClose = Math.abs(s.targetY - s.entryY) < 16;
-        ctx.font = '600 9px "JetBrains Mono", monospace';
-        ctx.textAlign = 'right';
-        ctx.fillStyle = 'rgba(203, 213, 225, 0.88)';
-        ctx.fillText(`ورود ${s.entryLabel}`, s.x + s.w - 10, s.entryY - labelGap);
-        ctx.fillStyle = `rgba(${colors.core}, 0.95)`;
-        ctx.fillText(s.targetLabel, s.x + s.w - 10, linesClose ? s.targetY + labelGap + 4 : s.targetY - labelGap);
-
-        // کندل‌های اخیر با همان مقیاس
-        for (const c of s.candles) {
-          const col = c.up ? '16, 185, 129' : '244, 63, 94';
-          ctx.strokeStyle = `rgba(${col}, 0.75)`;
-          ctx.lineWidth = 1;
-          ctx.beginPath();
-          ctx.moveTo(c.x, c.wickTop);
-          ctx.lineTo(c.x, c.wickBottom);
-          ctx.stroke();
-          const cbh = Math.max(1.5, c.bodyBottom - c.bodyTop);
-          ctx.fillStyle = `rgba(${col}, 0.78)`;
-          ctx.fillRect(c.x - s.bodyW / 2, c.bodyTop, s.bodyW, cbh);
-        }
-
-        // کندل شبحِ بعدی: فتیلهٔ پروژکسیون + بدنهٔ ورود→هدف
-        const gh = s.ghost;
-        ctx.strokeStyle = `rgba(${colors.main}, ${0.85 * breathWave})`;
-        ctx.lineWidth = 1.2;
-        ctx.beginPath();
-        ctx.moveTo(gh.x + gh.w / 2, gh.wickTop);
-        ctx.lineTo(gh.x + gh.w / 2, gh.wickBottom);
-        ctx.stroke();
-        const gbh = Math.max(2.5, gh.bodyBottom - gh.bodyTop);
-        ctx.fillStyle = `rgba(${colors.main}, ${0.34 * breathWave})`;
-        ctx.beginPath();
-        ctx.roundRect(gh.x, gh.bodyTop, gh.w, gbh, 2.5);
-        ctx.fill();
-        ctx.strokeStyle = `rgba(${colors.core}, ${0.9 * breathWave})`;
-        ctx.lineWidth = 1.1;
-        ctx.stroke();
-        ctx.font = '600 8.5px Vazirmatn, sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillStyle = `rgba(${colors.core}, 0.85)`;
-        ctx.fillText('بعدی', gh.x + gh.w / 2, s.plotY + s.plotH + 9);
-
-        // ردیف پایین: حلقهٔ تایمر + بسته‌شدن + ATR
-        const ringX = s.x + 18;
-        const ringY = s.y + s.h - 11;
-        ctx.beginPath();
-        ctx.arc(ringX, ringY, 7, 0, Math.PI * 2);
-        ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
-        ctx.lineWidth = 2;
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.arc(ringX, ringY, 7, -Math.PI / 2, -Math.PI / 2 + elapsedRatio * Math.PI * 2);
-        ctx.strokeStyle = isFinal15 ? 'rgba(244, 63, 94, 0.95)' : `rgba(${colors.core}, ${0.9 * breathWave})`;
-        ctx.lineWidth = 2.2;
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.arc(ringX, ringY, 1.8, 0, Math.PI * 2);
-        ctx.fillStyle = `rgba(${colors.core}, 0.98)`;
-        ctx.fill();
-        ctx.font = '600 9px "JetBrains Mono", monospace';
-        ctx.textAlign = 'left';
-        ctx.fillStyle = 'rgba(203, 213, 225, 0.9)';
-        ctx.fillText(timerBadge, s.x + 32, ringY);
-        ctx.font = '500 8.5px "JetBrains Mono", monospace';
-        ctx.textAlign = 'right';
-        ctx.fillStyle = 'rgba(148, 163, 184, 0.85)';
-        ctx.fillText(atrLabel, s.x + s.w - 10, ringY);
-
-        ctx.restore();
-      } else if (mode === 'quant') {
 
       // 2. Wide Outer Neon Bloom Pass
       const bloomGrad = ctx.createLinearGradient(p0.x, p0.y, pEnd.x, pEnd.y);
@@ -833,7 +406,7 @@ export const BezierNeonOverlay = memo(function BezierNeonOverlay({
         ctx.globalAlpha = masterAlpha;
       }
 
-      // 6. 5-Minute Cycle Progress Ring around Entry Anchor
+      // 6. Cycle Progress Ring around Entry Anchor
       ctx.save();
       const ringRadius = 10.5;
       ctx.beginPath();
@@ -878,8 +451,6 @@ export const BezierNeonOverlay = memo(function BezierNeonOverlay({
       ctx.fill();
       ctx.restore();
 
-      } // پایان شاخهٔ quant
-
       ctx.restore(); // restore masterAlpha
 
       if (!reducedMotion) {
@@ -905,7 +476,7 @@ export const BezierNeonOverlay = memo(function BezierNeonOverlay({
       cancelAnimationFrame(rafId);
       resizeObserver.disconnect();
     };
-  }, [quantGeometry, mode, periodMs]);
+  }, [quantGeometry, periodMs]);
 
   return (
     <canvas
