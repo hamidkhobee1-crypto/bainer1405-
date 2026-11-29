@@ -32,6 +32,10 @@ interface CachedScene {
   upperFilamentPath: Path2D | null;
   lowerFilamentPath: Path2D | null;
   horizonLines: Array<{ x: number; topY: number; bottomY: number; label: string; isLast: boolean }>;
+  /** v2.11.0 — کندل شبح روی چارت TradingView (بدنه ورود→هدف + فتیله پروژکسیون) */
+  ghost: { x: number; w: number; bodyTop: number; bodyBottom: number; wickTop: number; wickBottom: number } | null;
+  /** v2.11.0 — برچسب قیمت ورود دقیق */
+  entryLabel: string;
 }
 
 const SPLINE_SAMPLE_COUNT = 48;
@@ -192,6 +196,12 @@ export const BezierNeonOverlay = memo(function BezierNeonOverlay({
       intensity,
       fisherVal,
       decimals: asset.decimals,
+      projHigh,
+      projLow,
+      entryLabel: open.toLocaleString('en-US', {
+        minimumFractionDigits: asset.decimals,
+        maximumFractionDigits: asset.decimals,
+      }),
       targetPriceLabel: targetClose.toLocaleString('en-US', {
         minimumFractionDigits: asset.decimals,
         maximumFractionDigits: asset.decimals,
@@ -249,6 +259,9 @@ export const BezierNeonOverlay = memo(function BezierNeonOverlay({
         direction,
         intensity,
         fisherVal,
+        projHigh,
+        projLow,
+        entryLabel,
       } = quantGeometry;
 
       let startX: number;
@@ -297,6 +310,19 @@ export const BezierNeonOverlay = memo(function BezierNeonOverlay({
       const endY = priceToY(targetClose);
       const zoneTopY = priceToY(zoneTop);
       const zoneBotY = priceToY(zoneBottom);
+
+      // v2.11.0 — کندل شبح: بدنه ورود→هدف با فتیلهٔ پروژکسیون (فقط TradingView)
+      const ghost =
+        mode === 'tradingview'
+          ? {
+              x: Math.min(w - 26, endX + 14),
+              w: 13,
+              bodyTop: Math.min(startY, endY),
+              bodyBottom: Math.max(startY, endY),
+              wickTop: priceToY(projHigh),
+              wickBottom: priceToY(projLow),
+            }
+          : null;
 
       const dx = endX - startX;
       const dy = endY - startY;
@@ -401,6 +427,8 @@ export const BezierNeonOverlay = memo(function BezierNeonOverlay({
         upperFilamentPath,
         lowerFilamentPath,
         horizonLines,
+        ghost,
+        entryLabel,
       };
     };
 
@@ -488,6 +516,8 @@ export const BezierNeonOverlay = memo(function BezierNeonOverlay({
         upperFilamentPath,
         lowerFilamentPath,
         horizonLines,
+        ghost,
+        entryLabel,
       } = cachedScene;
 
       const {
@@ -555,6 +585,59 @@ export const BezierNeonOverlay = memo(function BezierNeonOverlay({
             : 'rgba(148, 163, 184, 0.7)';
           ctx.fillText(hLine.label, hLine.x, hLine.bottomY - 6);
         }
+        ctx.restore();
+      }
+
+      // 1.5 (v2.11.0) — خطوط ورود/هدف + کندل شبح + برچسب قیمت دقیق (فقط TradingView)
+      if (mode === 'tradingview') {
+        ctx.save();
+        ctx.setLineDash([6, 5]);
+        ctx.lineWidth = 1.1;
+
+        // خط ورود — در امتداد لنگر شروع تا لبهٔ محور قیمت
+        ctx.strokeStyle = `rgba(148, 163, 184, ${0.45 * breathWave})`;
+        ctx.beginPath();
+        ctx.moveTo(8, p0.y);
+        ctx.lineTo(width - 78, p0.y);
+        ctx.stroke();
+
+        // خط هدف — در WAIT برچسب صداقت «پروژیشن» (جهت رسمی لغو شده است)
+        ctx.strokeStyle = `rgba(${colors.main}, ${0.5 * breathWave})`;
+        ctx.beginPath();
+        ctx.moveTo(pEnd.x - 26, pEnd.y);
+        ctx.lineTo(width - 78, pEnd.y);
+        ctx.stroke();
+
+        // کندل شبح: فتیلهٔ projHigh/projLow + بدنهٔ ورود→هدف
+        if (ghost) {
+          ctx.setLineDash([]);
+          ctx.lineWidth = 1.4;
+          ctx.strokeStyle = `rgba(${colors.main}, ${0.8 * breathWave})`;
+          ctx.beginPath();
+          ctx.moveTo(ghost.x + ghost.w / 2, ghost.wickTop);
+          ctx.lineTo(ghost.x + ghost.w / 2, ghost.wickBottom);
+          ctx.stroke();
+
+          const bodyH = Math.max(2.5, ghost.bodyBottom - ghost.bodyTop);
+          ctx.fillStyle = `rgba(${colors.main}, ${0.32 * breathWave})`;
+          ctx.beginPath();
+          ctx.roundRect(ghost.x, ghost.bodyTop, ghost.w, bodyH, 3);
+          ctx.fill();
+          ctx.lineWidth = 1.2;
+          ctx.strokeStyle = `rgba(${colors.core}, ${0.85 * breathWave})`;
+          ctx.stroke();
+        }
+
+        // برچسب‌های قیمت با عدد دقیق
+        ctx.setLineDash([]);
+        ctx.font = '600 10px "JetBrains Mono", monospace';
+        ctx.textBaseline = 'alphabetic';
+        ctx.fillStyle = 'rgba(203, 213, 225, 0.85)';
+        ctx.textAlign = 'left';
+        ctx.fillText(`ورود ${entryLabel}`, 12, p0.y - 6);
+        ctx.fillStyle = `rgba(${colors.core}, 0.95)`;
+        ctx.textAlign = 'right';
+        ctx.fillText(`${direction === 'WAIT' ? 'پروژیشن' : 'هدف'} ${targetPriceLabel}`, width - 82, pEnd.y - 6);
         ctx.restore();
       }
 

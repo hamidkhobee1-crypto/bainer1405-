@@ -3,6 +3,7 @@ import { Activity, BarChart3, Eye, EyeOff, Maximize2, Minimize2, TrendingUp } fr
 import { AssetConfig, Candle, QuantPrediction } from '../types/trading';
 import type { HigherTimeframes } from '../services/marketData';
 import { faDigits } from '../utils/fa';
+import { describeWaitFactor } from '../utils/waitReason';
 import { BezierNeonOverlay } from './BezierNeonOverlay';
 import { QuantPredictionChart } from './QuantPredictionChart';
 
@@ -267,6 +268,51 @@ export function TradingViewChart({
               )}
             </div>
           </div>
+
+          {/* v2.11.0 — ردیف دوم HUD: آینهٔ کارت سیگنال روی چارت تریدینگ‌ویو (درخواست کاربر) */}
+          {prediction && (
+            <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-[#1E293B]/60 pt-1">
+              {prediction.direction === 'WAIT' && prediction.thresholdInfo ? (
+                (() => {
+                  const ti = prediction.thresholdInfo;
+                  const f = describeWaitFactor(prediction);
+                  return (
+                    <>
+                      <span className="text-[11px] font-semibold text-amber-300/90">
+                        چرا WAIT؟ — {f.short} · نزدیکی {faDigits(Math.round(f.closeness * 100))}٪
+                      </span>
+                      <span
+                        dir="ltr"
+                        className="font-mono text-[10px] tabular-nums text-slate-400"
+                      >
+                        conf {faDigits(ti.confidence)}% · min {faDigits(ti.minConfRequired)}% ·
+                        layers {faDigits(ti.alignedLayers)}/{faDigits(ti.minLayersRequired)} · edge{' '}
+                        {faDigits(ti.scoreDiff)}/{faDigits(ti.minEdgeRequired)}
+                      </span>
+                      {ti.hardBlockKind && (
+                        <span className="rounded bg-rose-500/10 px-1.5 py-0.5 font-mono text-[10px] text-rose-300">
+                          block: {ti.hardBlockKind}
+                        </span>
+                      )}
+                    </>
+                  );
+                })()
+              ) : (
+                <>
+                  <span className="text-[11px] text-slate-400">
+                    سشن {prediction.sessionName}
+                    {prediction.isOptimalSession ? ' ★' : ''}
+                  </span>
+                  {prediction.volatilityBlocked && (
+                    <span className="rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-300">
+                      بلوک نوسان فعال
+                    </span>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+
           <p className="mt-1 text-[10px] leading-3 text-slate-500">
             مسیر و مخروط روی چارت تریدینگ‌ویو تقریبی است — اعداد دقیق تصمیم موتور در همین نوار
           </p>

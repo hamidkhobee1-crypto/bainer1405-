@@ -8,6 +8,7 @@ import { OpportunityRadar } from './components/OpportunityRadar';
 import { SignalCard } from './components/SignalCard';
 import { SignalHistoryTable } from './components/SignalHistoryTable';
 import { TradingViewChart } from './components/TradingViewChart';
+import { APP_VERSION } from './version';
 import { ASSET_MAP, ASSETS, FIVE_MINUTES_MS } from './constants/assets';
 import {
   breakerState,
@@ -240,6 +241,31 @@ export default function App() {
   const [lastAutoTriggerAt, setLastAutoTriggerAt] = useState<number | null>(null);
   const [sessionState, setSessionState] = useState(() => getSessionStatus(new Date()));
   const [scanningAll, setScanningAll] = useState<boolean>(false);
+  // v2.11.0 — تب کهنه: اگر نسخهٔ مستقر سرور جلوتر از APP_VERSION باشد، بنر رفرش ظاهر می‌شود
+  const [staleVersion, setStaleVersion] = useState<boolean>(false);
+
+  // v2.11.0 — پایش نسخهٔ مستقر (فوری + هر ۳ دقیقه): ریشهٔ «ویژگی روی چارت دیده نمی‌شود» تبِ بازمانده از پیش از استقرار بود
+  useEffect(() => {
+    let cancelled = false;
+    const check = async () => {
+      try {
+        const res = await fetch('/api/health', { cache: 'no-store' });
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as { version?: string };
+        if (!cancelled && data.version && data.version !== APP_VERSION) {
+          setStaleVersion(true);
+        }
+      } catch {
+        /* dev/آفلاین — بی‌اثر */
+      }
+    };
+    check();
+    const id = window.setInterval(check, 180_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, []);
   const [backtestInfo, setBacktestInfo] = useState<Partial<Record<AssetId, BacktestResult>>>({});
   const [serverStats, setServerStats] = useState<ServerStats | null>(null);
   const [newsEvents, setNewsEvents] = useState<CalendarEvent[] | undefined>(undefined);
@@ -1108,6 +1134,21 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#090D16] text-slate-100">
+      {/* v2.11.0 — بنر تب کهنه: با یک کلیک کاربر به نسخهٔ تازه می‌رود */}
+      {staleVersion && (
+        <div className="fixed inset-x-0 top-0 z-[60] flex flex-wrap items-center justify-center gap-3 bg-amber-400 px-4 py-2 text-slate-900 shadow-lg">
+          <span className="text-xs font-bold">
+            نسخهٔ جدید منتشر شده است — ویژگی‌های تازه با بارگذاری مجدد فعال می‌شوند
+          </span>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="rounded-md bg-slate-900 px-3 py-1 text-xs font-bold text-amber-300 transition-colors hover:bg-slate-800"
+          >
+            بارگذاری مجدد
+          </button>
+        </div>
+      )}
       <Header
         sessionName={sessionState.sessionName}
         isOptimalSession={sessionState.isOptimal}
