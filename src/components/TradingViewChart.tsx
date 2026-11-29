@@ -226,6 +226,7 @@ export function TradingViewChart({
           mode="tradingview"
           visible={showNeonOverlay}
           periodMs={signalPeriodMs}
+          tfLabel={tfLabelFa}
         />
       )}
       {showTvOverlay && (
@@ -314,7 +315,7 @@ export function TradingViewChart({
           )}
 
           <p className="mt-1 text-[10px] leading-3 text-slate-500">
-            مسیر و مخروط روی چارت تریدینگ‌ویو تقریبی است — اعداد دقیق تصمیم موتور در همین نوار
+            پنجرهٔ شبیه‌ساز کندل با مقیاس داخلی مستقل رسم می‌شود — اعداد دقیق تصمیم موتور در همین نوار
           </p>
         </div>
       )}
@@ -375,7 +376,7 @@ export function TradingViewChart({
             aria-pressed={showNeonOverlay}
             title={
               showTvOverlay
-                ? 'نمایش/پنهان‌سازی مسیر پیش‌بینی روی چارت تریدینگ‌ویو'
+                ? 'نمایش/پنهان‌سازی شبیه‌ساز کندل روی چارت تریدینگ‌ویو'
                 : 'پوشش مسیر نئون روی پیش‌بینی کندل بعدی (تزئینی)'
             }
             className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
@@ -390,7 +391,7 @@ export function TradingViewChart({
               <EyeOff className="h-3.5 w-3.5" />
             )}
             <span className="hidden sm:inline">
-              {showTvOverlay ? 'پوشش پیش‌بینی' : 'مسیر نئون'}
+              {showTvOverlay ? 'شبیه‌ساز کندل' : 'مسیر نئون'}
             </span>
           </button>
         )}

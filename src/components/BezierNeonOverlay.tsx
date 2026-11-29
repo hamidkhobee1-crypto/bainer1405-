@@ -10,11 +10,43 @@ interface BezierNeonOverlayProps {
   visible: boolean;
   /** v2.10.0 — پریود رسمی سیگنال (۵m یا ۱۵m) برای حلقهٔ پیشرفت، خطوط افق و برچسب بسته‌شدن — قبلاً ۳۰۰s هاردکد بود */
   periodMs?: number;
+  /** v2.12.0 — برچسب فارسی تایم‌فریم چارت برای عنوان پنجرهٔ شبیه‌ساز */
+  tfLabel?: string;
 }
 
 interface Point2D {
   x: number;
   y: number;
+}
+
+/** v2.12.0 — کندل مینیاتوری داخل پنجرهٔ شبیه‌ساز */
+interface TvInsetCandle {
+  x: number;
+  bodyTop: number;
+  bodyBottom: number;
+  wickTop: number;
+  wickBottom: number;
+  up: boolean;
+}
+
+/** v2.12.0 — پنجرهٔ شبیه‌ساز کندل با مقیاس داخلی مستقل روی چارت TradingView */
+interface TvInsetScene {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  plotX: number;
+  plotY: number;
+  plotW: number;
+  plotH: number;
+  bodyW: number;
+  entryY: number;
+  targetY: number;
+  candles: TvInsetCandle[];
+  ghost: { x: number; w: number; bodyTop: number; bodyBottom: number; wickTop: number; wickBottom: number };
+  entryLabel: string;
+  targetLabel: string;
+  title: string;
 }
 
 interface CachedScene {
@@ -36,6 +68,8 @@ interface CachedScene {
   ghost: { x: number; w: number; bodyTop: number; bodyBottom: number; wickTop: number; wickBottom: number } | null;
   /** v2.11.0 — برچسب قیمت ورود دقیق */
   entryLabel: string;
+  /** v2.12.0 — پنجرهٔ شبیه‌ساز (فقط TradingView؛ در حالت quant همیشه null) */
+  inset: TvInsetScene | null;
 }
 
 const SPLINE_SAMPLE_COUNT = 48;
@@ -107,6 +141,7 @@ export const BezierNeonOverlay = memo(function BezierNeonOverlay({
   mode,
   visible,
   periodMs = 300_000,
+  tfLabel = '۵m',
 }: BezierNeonOverlayProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const remainingRef = useRef<number>(remainingSeconds);
@@ -246,7 +281,111 @@ export const BezierNeonOverlay = memo(function BezierNeonOverlay({
     let cachedBucket = -1;
     let cachedNextCloseStr = '';
 
+    // v2.12.0 — پنجرهٔ شبیه‌ساز کندل با مقیاس داخلی مستقل؛ جایگزین مسیر تقریبی روی iframe بستهٔ TV
+    // (ویجت embed قیمت‌مقیاس واقعی را لو نمی‌دهد؛ پنجرهٔ مستقل همیشه دقیق و قابل‌اعتماد است)
+    const buildTvInsetScene = (w: number, h: number): CachedScene => {
+      const empty: CachedScene = {
+        width: w,
+        height: h,
+        p0: { x: 0, y: 0 },
+        pEnd: { x: 0, y: 0 },
+        endAngle: 0,
+        dx: 0,
+        zoneTopY: 0,
+        plotBottomY: 0,
+        splineSamples: [],
+        mainPath: new Path2D(),
+        conePath: null,
+        upperFilamentPath: null,
+        lowerFilamentPath: null,
+        horizonLines: [],
+        ghost: null,
+        entryLabel: '',
+        inset: null,
+      };
+      const g = quantGeometry;
+      if (!g || candles.length < 2) return empty;
+
+      const insetW = Math.min(356, Math.max(286, Math.round(w * 0.34)));
+      const insetH = Math.min(214, Math.max(172, Math.round(h * 0.3)));
+      const bottomReserve = 92; // ارتفاع نوار HUD + فاصلهٔ ایمن
+      const ix = w - insetW - 86; // بیرون از محور قیمت TV (راست) و نوار ابزار چپ
+      const iy = h - bottomReserve - insetH;
+      if (ix < 56 || iy < 58 || w < 460 || h < 350) return empty;
+
+      const titleH = 26;
+      const footH = 22;
+      const plotX = ix + 10;
+      const plotY = iy + titleH + 4;
+      const plotW = insetW - 20 - 64; // سمت راست پنجره برای برچسب‌های قیمت دقیق
+      const plotH = insetH - titleH - footH - 10;
+      if (plotW < 130 || plotH < 76) return empty;
+
+      const recent = candles.slice(-14);
+      if (recent.length < 2) return empty;
+
+      let lo = Infinity;
+      let hi = -Infinity;
+      for (const c of recent) {
+        if (c.low < lo) lo = c.low;
+        if (c.high > hi) hi = c.high;
+      }
+      lo = Math.min(lo, g.zoneBottom, g.targetClose, g.open);
+      hi = Math.max(hi, g.zoneTop, g.targetClose, g.open);
+      const span = Math.max(hi - lo, 1e-9);
+      lo -= span * 0.08;
+      hi += span * 0.08;
+      const priceToY = (p: number) => plotY + (1 - (p - lo) / (hi - lo)) * plotH;
+
+      const slots = recent.length + 1.7;
+      const slot = plotW / slots;
+      const bodyW = Math.max(3, Math.min(9, slot * 0.56));
+      const insetCandles: TvInsetCandle[] = recent.map((c, i) => ({
+        x: plotX + slot * (i + 0.5) + bodyW / 2,
+        bodyTop: priceToY(Math.max(c.open, c.close)),
+        bodyBottom: priceToY(Math.min(c.open, c.close)),
+        wickTop: priceToY(c.high),
+        wickBottom: priceToY(c.low),
+        up: c.close >= c.open,
+      }));
+
+      const ghost = {
+        x: plotX + slot * (recent.length + 0.7) + bodyW / 2,
+        w: bodyW + 3,
+        bodyTop: priceToY(Math.max(g.open, g.targetClose)),
+        bodyBottom: priceToY(Math.min(g.open, g.targetClose)),
+        wickTop: priceToY(g.projHigh),
+        wickBottom: priceToY(g.projLow),
+      };
+
+      return {
+        ...empty,
+        entryLabel: g.entryLabel,
+        inset: {
+          x: ix,
+          y: iy,
+          w: insetW,
+          h: insetH,
+          plotX,
+          plotY,
+          plotW,
+          plotH,
+          bodyW,
+          entryY: priceToY(g.open),
+          targetY: priceToY(g.targetClose),
+          candles: insetCandles,
+          ghost,
+          entryLabel: g.entryLabel,
+          targetLabel: `${g.direction === 'WAIT' ? 'پروژیشن' : 'هدف'} ${g.targetPriceLabel}`,
+          title: `شبیه‌ساز کندل بعدی · ${tfLabel}`,
+        },
+      };
+    };
+
     const buildScene = (w: number, h: number, closeLabel: string): CachedScene => {
+      if (mode === 'tradingview') {
+        return buildTvInsetScene(w, h);
+      }
       const {
         visibleCount,
         open,
@@ -311,18 +450,8 @@ export const BezierNeonOverlay = memo(function BezierNeonOverlay({
       const zoneTopY = priceToY(zoneTop);
       const zoneBotY = priceToY(zoneBottom);
 
-      // v2.11.0 — کندل شبح: بدنه ورود→هدف با فتیلهٔ پروژکسیون (فقط TradingView)
-      const ghost =
-        mode === 'tradingview'
-          ? {
-              x: Math.min(w - 26, endX + 14),
-              w: 13,
-              bodyTop: Math.min(startY, endY),
-              bodyBottom: Math.max(startY, endY),
-              wickTop: priceToY(projHigh),
-              wickBottom: priceToY(projLow),
-            }
-          : null;
+      // v2.12.0 — کندل شبح فقط در پنجرهٔ شبیه‌ساز TV ساخته می‌شود (buildTvInsetScene)
+      const ghost = null;
 
       const dx = endX - startX;
       const dy = endY - startY;
@@ -366,51 +495,7 @@ export const BezierNeonOverlay = memo(function BezierNeonOverlay({
       let upperFilamentPath: Path2D | null = null;
       let lowerFilamentPath: Path2D | null = null;
       const horizonLines: CachedScene['horizonLines'] = [];
-
-      if (mode === 'tradingview') {
-        const maxSpreadPx = Math.max(11, Math.abs(zoneBotY - zoneTopY) * 0.48);
-        const atrMod = Math.min(1.35, Math.max(0.75, atrRatio * 0.85));
-        const upperPts: Point2D[] = [];
-        const lowerPts: Point2D[] = [];
-
-        for (let i = 0; i < splineSamples.length; i++) {
-          const u = i / (splineSamples.length - 1);
-          const pt = splineSamples[i];
-          const sp = maxSpreadPx * Math.sqrt(u) * atrMod;
-          upperPts.push({ x: pt.x, y: pt.y - sp });
-          lowerPts.push({ x: pt.x, y: pt.y + sp });
-        }
-
-        conePath = new Path2D();
-        conePath.moveTo(upperPts[0].x, upperPts[0].y);
-        for (let i = 1; i < upperPts.length; i++) conePath.lineTo(upperPts[i].x, upperPts[i].y);
-        for (let i = lowerPts.length - 1; i >= 0; i--) conePath.lineTo(lowerPts[i].x, lowerPts[i].y);
-        conePath.closePath();
-
-        upperFilamentPath = new Path2D();
-        upperFilamentPath.moveTo(upperPts[0].x, upperPts[0].y);
-        for (let i = 1; i < upperPts.length; i++) {
-          upperFilamentPath.lineTo(upperPts[i].x, upperPts[i].y);
-        }
-
-        lowerFilamentPath = new Path2D();
-        lowerFilamentPath.moveTo(lowerPts[0].x, lowerPts[0].y);
-        for (let i = 1; i < lowerPts.length; i++) {
-          lowerFilamentPath.lineTo(lowerPts[i].x, lowerPts[i].y);
-        }
-
-        const topY = Math.min(startY, endY, zoneTopY) - 10;
-        for (let m = 1; m <= 5; m++) {
-          horizonLines.push({
-            x: startX + dx * (m / 5),
-            topY,
-            bottomY: plotBottomY,
-            // v2.10.0 — برچسب افق بر پایهٔ پریود واقعی سیگنال (۵m: +۱..+۵m · ۱۵m: +۳..+۱۵m)
-            label: m === 5 ? closeLabel : `+${m * horizonStepMin}m`,
-            isLast: m === 5,
-          });
-        }
-      }
+      // v2.12.0 — مخروط/خطوط افق فقط در حالت TradingView بودند که به پنجرهٔ شبیه‌ساز منتقل شدند
 
       return {
         width: w,
@@ -429,6 +514,7 @@ export const BezierNeonOverlay = memo(function BezierNeonOverlay({
         horizonLines,
         ghost,
         entryLabel,
+        inset: null,
       };
     };
 
@@ -524,7 +610,6 @@ export const BezierNeonOverlay = memo(function BezierNeonOverlay({
         direction,
         confidence,
         intensity,
-        targetPriceLabel,
         atrLabel,
       } = quantGeometry;
 
@@ -553,93 +638,132 @@ export const BezierNeonOverlay = memo(function BezierNeonOverlay({
       ctx.save();
       ctx.globalAlpha = masterAlpha;
 
-      // 1. Cached Volatility Dispersion Cone & Horizon Lines (TradingView mode)
-      if (mode === 'tradingview' && conePath && upperFilamentPath && lowerFilamentPath) {
-        const coneGrad = ctx.createLinearGradient(p0.x, p0.y, pEnd.x, pEnd.y);
-        coneGrad.addColorStop(0, `rgba(${colors.main}, 0.03)`);
-        coneGrad.addColorStop(1, `rgba(${colors.main}, ${(0.1 + intensity * 0.1) * breathWave})`);
-
-        ctx.fillStyle = coneGrad;
-        ctx.fill(conePath);
+      // v2.12.0 — TradingView: پنجرهٔ شبیه‌ساز کندل با مقیاس داخلی مستقل
+      // (مسیر بزیهٔ تمام‌عرض حذف شد: مقیاس قیمت iframe بستهٔ TV در دسترس نیست و رسم تقریبی گمراه‌کننده بود)
+      if (mode === 'tradingview' && cachedScene.inset) {
+        const s = cachedScene.inset;
+        const mins = Math.floor(remSecs / 60);
+        const secs = remSecs % 60;
+        const timerBadge = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 
         ctx.save();
-        ctx.setLineDash([4, 4]);
-        ctx.lineWidth = 1.1;
-        ctx.strokeStyle = `rgba(${colors.main}, ${0.34 * breathWave})`;
-        ctx.stroke(upperFilamentPath);
-        ctx.stroke(lowerFilamentPath);
 
-        ctx.font = '500 9.5px "JetBrains Mono", monospace';
-        ctx.textAlign = 'center';
-        ctx.setLineDash([2, 4]);
-        ctx.lineWidth = 1;
-        for (const hLine of horizonLines) {
-          ctx.strokeStyle = `rgba(${colors.main}, ${hLine.isLast ? 0.35 : 0.14})`;
-          ctx.beginPath();
-          ctx.moveTo(hLine.x, hLine.topY);
-          ctx.lineTo(hLine.x, hLine.bottomY);
-          ctx.stroke();
-
-          ctx.fillStyle = hLine.isLast
-            ? `rgba(${colors.core}, 0.92)`
-            : 'rgba(148, 163, 184, 0.7)';
-          ctx.fillText(hLine.label, hLine.x, hLine.bottomY - 6);
-        }
-        ctx.restore();
-      }
-
-      // 1.5 (v2.11.0) — خطوط ورود/هدف + کندل شبح + برچسب قیمت دقیق (فقط TradingView)
-      if (mode === 'tradingview') {
-        ctx.save();
-        ctx.setLineDash([6, 5]);
-        ctx.lineWidth = 1.1;
-
-        // خط ورود — در امتداد لنگر شروع تا لبهٔ محور قیمت
-        ctx.strokeStyle = `rgba(148, 163, 184, ${0.45 * breathWave})`;
+        // بدنهٔ پنجره
         ctx.beginPath();
-        ctx.moveTo(8, p0.y);
-        ctx.lineTo(width - 78, p0.y);
+        ctx.roundRect(s.x, s.y, s.w, s.h, 10);
+        ctx.fillStyle = 'rgba(9, 13, 22, 0.93)';
+        ctx.fill();
+        ctx.strokeStyle = `rgba(${colors.main}, ${0.55 * breathWave})`;
+        ctx.lineWidth = 1.2;
+        ctx.shadowColor = `rgba(${colors.main}, 0.5)`;
+        ctx.shadowBlur = 10;
         ctx.stroke();
+        ctx.shadowBlur = 0;
 
-        // خط هدف — در WAIT برچسب صداقت «پروژیشن» (جهت رسمی لغو شده است)
-        ctx.strokeStyle = `rgba(${colors.main}, ${0.5 * breathWave})`;
-        ctx.beginPath();
-        ctx.moveTo(pEnd.x - 26, pEnd.y);
-        ctx.lineTo(width - 78, pEnd.y);
-        ctx.stroke();
-
-        // کندل شبح: فتیلهٔ projHigh/projLow + بدنهٔ ورود→هدف
-        if (ghost) {
-          ctx.setLineDash([]);
-          ctx.lineWidth = 1.4;
-          ctx.strokeStyle = `rgba(${colors.main}, ${0.8 * breathWave})`;
-          ctx.beginPath();
-          ctx.moveTo(ghost.x + ghost.w / 2, ghost.wickTop);
-          ctx.lineTo(ghost.x + ghost.w / 2, ghost.wickBottom);
-          ctx.stroke();
-
-          const bodyH = Math.max(2.5, ghost.bodyBottom - ghost.bodyTop);
-          ctx.fillStyle = `rgba(${colors.main}, ${0.32 * breathWave})`;
-          ctx.beginPath();
-          ctx.roundRect(ghost.x, ghost.bodyTop, ghost.w, bodyH, 3);
-          ctx.fill();
-          ctx.lineWidth = 1.2;
-          ctx.strokeStyle = `rgba(${colors.core}, ${0.85 * breathWave})`;
-          ctx.stroke();
-        }
-
-        // برچسب‌های قیمت با عدد دقیق
-        ctx.setLineDash([]);
-        ctx.font = '600 10px "JetBrains Mono", monospace';
-        ctx.textBaseline = 'alphabetic';
-        ctx.fillStyle = 'rgba(203, 213, 225, 0.85)';
-        ctx.textAlign = 'left';
-        ctx.fillText(`ورود ${entryLabel}`, 12, p0.y - 6);
-        ctx.fillStyle = `rgba(${colors.core}, 0.95)`;
+        // عنوان + نشان وضعیت (صداقت: در WAIT هیچ سیگنالی ادعا نمی‌شود)
+        ctx.textBaseline = 'middle';
+        ctx.font = '600 10.5px Vazirmatn, sans-serif';
         ctx.textAlign = 'right';
-        ctx.fillText(`${direction === 'WAIT' ? 'پروژیشن' : 'هدف'} ${targetPriceLabel}`, width - 82, pEnd.y - 6);
+        ctx.fillStyle = 'rgba(203, 213, 225, 0.92)';
+        ctx.fillText(s.title, s.x + s.w - 10, s.y + 13);
+        ctx.font = '700 9.5px Vazirmatn, sans-serif';
+        ctx.textAlign = 'left';
+        if (direction === 'WAIT') {
+          ctx.fillStyle = 'rgba(252, 211, 77, 0.95)';
+          ctx.fillText('شبیه‌سازی — سیگنال صادر نشد', s.x + 10, s.y + 13);
+        } else {
+          ctx.fillStyle = `rgba(${colors.core}, 0.98)`;
+          ctx.fillText(`${direction} ${confidence}%`, s.x + 10, s.y + 13);
+        }
+
+        // خط ورود + خط هدف — دقیقاً در مقیاس داخلی پنجره
+        ctx.setLineDash([5, 4]);
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.5)';
+        ctx.beginPath();
+        ctx.moveTo(s.plotX, s.entryY);
+        ctx.lineTo(s.plotX + s.plotW, s.entryY);
+        ctx.stroke();
+        ctx.strokeStyle = `rgba(${colors.main}, ${0.62 * breathWave})`;
+        ctx.beginPath();
+        ctx.moveTo(s.plotX, s.targetY);
+        ctx.lineTo(s.plotX + s.plotW, s.targetY);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // برچسب‌های قیمت دقیق در لبهٔ راست پنجره — اگر خطوط نزدیک‌اند (مثل WAIT: ورود==هدف) جدا می‌شوند
+        const labelGap = 8;
+        const linesClose = Math.abs(s.targetY - s.entryY) < 16;
+        ctx.font = '600 9px "JetBrains Mono", monospace';
+        ctx.textAlign = 'right';
+        ctx.fillStyle = 'rgba(203, 213, 225, 0.88)';
+        ctx.fillText(`ورود ${s.entryLabel}`, s.x + s.w - 10, s.entryY - labelGap);
+        ctx.fillStyle = `rgba(${colors.core}, 0.95)`;
+        ctx.fillText(s.targetLabel, s.x + s.w - 10, linesClose ? s.targetY + labelGap + 4 : s.targetY - labelGap);
+
+        // کندل‌های اخیر با همان مقیاس
+        for (const c of s.candles) {
+          const col = c.up ? '16, 185, 129' : '244, 63, 94';
+          ctx.strokeStyle = `rgba(${col}, 0.75)`;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(c.x, c.wickTop);
+          ctx.lineTo(c.x, c.wickBottom);
+          ctx.stroke();
+          const cbh = Math.max(1.5, c.bodyBottom - c.bodyTop);
+          ctx.fillStyle = `rgba(${col}, 0.78)`;
+          ctx.fillRect(c.x - s.bodyW / 2, c.bodyTop, s.bodyW, cbh);
+        }
+
+        // کندل شبحِ بعدی: فتیلهٔ پروژکسیون + بدنهٔ ورود→هدف
+        const gh = s.ghost;
+        ctx.strokeStyle = `rgba(${colors.main}, ${0.85 * breathWave})`;
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(gh.x + gh.w / 2, gh.wickTop);
+        ctx.lineTo(gh.x + gh.w / 2, gh.wickBottom);
+        ctx.stroke();
+        const gbh = Math.max(2.5, gh.bodyBottom - gh.bodyTop);
+        ctx.fillStyle = `rgba(${colors.main}, ${0.34 * breathWave})`;
+        ctx.beginPath();
+        ctx.roundRect(gh.x, gh.bodyTop, gh.w, gbh, 2.5);
+        ctx.fill();
+        ctx.strokeStyle = `rgba(${colors.core}, ${0.9 * breathWave})`;
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+        ctx.font = '600 8.5px Vazirmatn, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = `rgba(${colors.core}, 0.85)`;
+        ctx.fillText('بعدی', gh.x + gh.w / 2, s.plotY + s.plotH + 9);
+
+        // ردیف پایین: حلقهٔ تایمر + بسته‌شدن + ATR
+        const ringX = s.x + 18;
+        const ringY = s.y + s.h - 11;
+        ctx.beginPath();
+        ctx.arc(ringX, ringY, 7, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(ringX, ringY, 7, -Math.PI / 2, -Math.PI / 2 + elapsedRatio * Math.PI * 2);
+        ctx.strokeStyle = isFinal15 ? 'rgba(244, 63, 94, 0.95)' : `rgba(${colors.core}, ${0.9 * breathWave})`;
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(ringX, ringY, 1.8, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(${colors.core}, 0.98)`;
+        ctx.fill();
+        ctx.font = '600 9px "JetBrains Mono", monospace';
+        ctx.textAlign = 'left';
+        ctx.fillStyle = 'rgba(203, 213, 225, 0.9)';
+        ctx.fillText(timerBadge, s.x + 32, ringY);
+        ctx.font = '500 8.5px "JetBrains Mono", monospace';
+        ctx.textAlign = 'right';
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.85)';
+        ctx.fillText(atrLabel, s.x + s.w - 10, ringY);
+
         ctx.restore();
-      }
+      } else if (mode === 'quant') {
 
       // 2. Wide Outer Neon Bloom Pass
       const bloomGrad = ctx.createLinearGradient(p0.x, p0.y, pEnd.x, pEnd.y);
@@ -754,60 +878,7 @@ export const BezierNeonOverlay = memo(function BezierNeonOverlay({
       ctx.fill();
       ctx.restore();
 
-      // 8. Intensity & Forecast Card in TradingView Mode
-      if (mode === 'tradingview') {
-        const mins = Math.floor(remSecs / 60);
-        const secs = remSecs % 60;
-        const timerBadge = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-        const labelStr =
-          direction === 'WAIT'
-            ? `WAIT ${confidence}% · ${timerBadge}`
-            : `${direction} ${confidence}% → ${targetPriceLabel} · ${timerBadge}`;
-
-        ctx.save();
-        ctx.font = '600 11px "JetBrains Mono", monospace';
-        const textWidth = ctx.measureText(labelStr).width;
-        const barsW = 28;
-        const boxW = textWidth + barsW + 28;
-        const boxH = 26;
-        const boxX = Math.min(width - boxW - 14, Math.max(14, pEnd.x - boxW / 2));
-        const boxY =
-          direction === 'PUT'
-            ? Math.min(plotBottomY - boxH - 22, pEnd.y + 16)
-            : Math.max(56, pEnd.y - boxH - 16);
-
-        ctx.beginPath();
-        ctx.roundRect(boxX, boxY, boxW, boxH, 8);
-        ctx.fillStyle = 'rgba(9, 13, 22, 0.9)';
-        ctx.fill();
-        ctx.strokeStyle = `rgba(${colors.main}, ${0.86 * breathWave})`;
-        ctx.lineWidth = 1.3;
-        ctx.shadowColor = `rgba(${colors.main}, 0.7)`;
-        ctx.shadowBlur = glowRadius * 0.65;
-        ctx.stroke();
-
-        ctx.shadowBlur = 0;
-        const activeBars = Math.max(1, Math.round(intensity * 4));
-        for (let b = 0; b < 4; b++) {
-          const bh = 4 + b * 2.5;
-          const bx = boxX + 10 + b * 5;
-          const by = boxY + boxH - 6 - bh;
-          ctx.fillStyle =
-            b < activeBars ? `rgba(${colors.core}, 0.95)` : 'rgba(148, 163, 184, 0.25)';
-          ctx.fillRect(bx, by, 3, bh);
-        }
-
-        ctx.fillStyle = `rgba(${colors.core}, 0.98)`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(labelStr, boxX + barsW + 14, boxY + boxH / 2 + 0.5);
-
-        ctx.font = '500 10px "JetBrains Mono", monospace';
-        ctx.textAlign = 'center';
-        ctx.fillStyle = 'rgba(148, 163, 184, 0.88)';
-        ctx.fillText(atrLabel, boxX + boxW / 2, boxY + boxH + 11);
-        ctx.restore();
-      }
+      } // پایان شاخهٔ quant
 
       ctx.restore(); // restore masterAlpha
 
