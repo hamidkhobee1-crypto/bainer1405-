@@ -1831,7 +1831,9 @@ export function runQuantEngine(
     ? 6
     : 0;
 
-  const confluenceBonus = alignedLayers >= 4 ? 4 : alignedLayers === 3 ? 1 : -5;
+  // v2.9.0 — کالیبراسیون دور دوم: جریمهٔ aligned=2 حذف شد (برد سبد aligned=2 با n=1219
+  // برابر 50.1% و هم‌تراز aligned=3/4 بود؛ جریمهٔ −5 قدرت تشخیص نداشت)
+  const confluenceBonus = alignedLayers >= 4 ? 4 : alignedLayers >= 3 ? 1 : alignedLayers === 2 ? 1 : -5;
   const dominanceBoost = dominance >= 0.72 ? 3 : dominance < 0.35 ? -4 : 0;
 
   const confidenceScoring = calcConfidenceScoringMultiplier({
@@ -1848,6 +1850,11 @@ export function runQuantEngine(
     fisherDelta,
   });
 
+  // v2.9.0 — کالیبراسیون دور دوم: دو شرط از فهرست بلوک سخت حذف شد و به یادداشت تبدیل شد
+  // (flat-magnet: برد بلوکی 54.6% ≥ پاس 47.9% با n=449 · ob-os-unconfirmed: 51.2% با n=336 —
+  // همان روش v2.8.0 برای MTF/ADX). liveChasing هم فقط در ارزیابی غیررسمی فعال است و
+  // در اپ زنده بی‌اثر؛ دست‌نخورده ماند. volatility/bbw/sr-meanrev/rsi/exhaustion/ob-os-chase
+  // حفظ شدند (نشانهٔ صیانت یا CI باز).
   const anyHardBlock =
     volatilityBlocked ||
     bbwAnomalyBlocked ||
@@ -1855,9 +1862,7 @@ export function runQuantEngine(
     exhaustionBlocked ||
     srMeanRevBlocked ||
     obOsChasingBlocked ||
-    unconfirmedObOsReversalBlocked ||
-    liveChasingBlocked ||
-    flatMagnetBlocked;
+    liveChasingBlocked;
 
   const goldenConfluenceBonus = !anyHardBlock ? confidenceScoring.bonus : 0;
   const srFisherWeightBonus =
@@ -1905,11 +1910,17 @@ export function runQuantEngine(
     isCounterMacroTrend ? 19 : 14,
     isChoppyWickMarket || isLowVolatility || bbwAnomaly.isElevatedAnomaly ? 20 : 14
   );
+  // v2.9.0 — کالیبراسیون دور دوم (داده‌محور، probe_engine_calibration.ts):
+  //   پایهٔ لایهٔ الزامی ۳→۲ (aligned=2: برد 50.1%، n=1219 ≥ پاس 47.9% — معیار از پیش‌تعریف‌شده)
+  //   اطمینان الزامی −۳ (نوار 64-67: برد 54.9%، n=173 ≥ معیار)
+  //   حفظ صعود به ۴ لایه برای رنج/نوسان‌کم/BBW بالا و حفظ ترتیب سختی سشن‌ها (کسر یکنواخت)
   const minLayersRequired = Math.max(
-    session.minAlignedLayers,
-    isChoppyWickMarket || isLowVolatility || bbwAnomaly.isElevatedAnomaly ? 4 : 3
+    Math.max(session.minAlignedLayers - 1, 2),
+    isChoppyWickMarket || isLowVolatility || bbwAnomaly.isElevatedAnomaly ? 4 : 2
   );
-  const minConfRequired = isSideways ? Math.max(session.minConfidence, 75) : session.minConfidence;
+  const minConfRequired = isSideways
+    ? Math.max(session.minConfidence, 75)
+    : Math.max(session.minConfidence - 3, 60);
 
   const proposedDirection: QuantPrediction['direction'] =
     !anyHardBlock &&
@@ -1968,12 +1979,6 @@ export function runQuantEngine(
         ? 'فیلتر اشباع خرید و پروفیل حجم (ریسک بازگشت در سقف VAH / Fisher OB)'
         : 'فیلتر اشباع فروش و پروفیل حجم (ریسک بازگشت در کف VAL / Fisher OS)';
     hardBlockKind = 'ob-os-chase';
-  } else if (unconfirmedObOsReversalBlocked) {
-    gateSummary = 'سیگنال بازگشتی اشباع خرید/فروش بدون تایید چرخش Fisher — فیلتر شد';
-    hardBlockKind = 'ob-os-unconfirmed';
-  } else if (flatMagnetBlocked) {
-    gateSummary = 'جلوگیری از ورود کاذب در قیمت فلت / چسبندگی به EMA 200';
-    hardBlockKind = 'flat-magnet';
   } else if (exhaustionBlocked) {
     gateSummary = 'فیلتر اشباع روند (حرکت متوالی بیش از حد — ریسک برگشت میانه کندل)';
     hardBlockKind = 'exhaustion';
@@ -1994,6 +1999,14 @@ export function runQuantEngine(
       : `تایید ورود ${direction} (${alignedLayers} لایه هم‌سو · خالص ${Math.round(dominance * 100)}٪ · اطمینان ${confidence}٪)`;
   } else {
     gateSummary = `ضریب اطمینان ${confidence}٪ (حداقل ${thresholdResult.effectiveThreshold}٪ و اختلاف ${minEdgeRequired} امتیاز در شرایط فعلی)`;
+  }
+
+  // v2.9.0 — یادداشت شفافیت برای دو شرط تنزل‌یافته (دیگر بلوک نیستند؛ روش v2.8.0)
+  if (flatMagnetBlocked) {
+    reasons.push('یادداشت کالیبراسیون v2.9.0 — فلت/چسبندگی EMA200 دیگر بلوک نیست (برد بلوکی تاریخی 54.6%)');
+  }
+  if (unconfirmedObOsReversalBlocked) {
+    reasons.push('یادداشت کالیبراسیون v2.9.0 — بازگشت اشباع بدون تایید Fisher دیگر بلوک نیست (برد بلوکی تاریخی 51.2%)');
   }
 
   layers.push({

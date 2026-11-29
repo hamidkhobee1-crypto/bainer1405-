@@ -42,9 +42,12 @@ import {
 } from './services/marketData';
 import { fetchCvdSnapshot, fetchDepthSnapshot } from './services/orderFlow';
 import {
+  cancelPendingPush,
+  clearServerSignals,
   fetchNewsEvents,
   fetchServerSignals,
   fetchServerStats,
+  getHistoryClearedAt,
   mergeRecords,
   queuePushSignals,
   serverSyncStatus,
@@ -920,7 +923,9 @@ export default function App() {
 
     let alive = true;
     void (async () => {
-      const server = await fetchServerSignals(100);
+      // v2.9.0 — رکوردهای کهن‌تر از آخرین پاک‌سازی عمدی کاربر هرگز hydrate نمی‌شوند
+      const clearedAt = getHistoryClearedAt();
+      const server = (await fetchServerSignals(100)).filter((r) => r.issuedAt > clearedAt);
       if (!alive || server.length === 0) return;
       // رکورد تسویه‌شدهٔ سرور همیشه بر PENDING محلی می‌چربد (mergeRecords)
       setSignals((prev) => mergeRecords(prev, server));
@@ -1310,7 +1315,15 @@ export default function App() {
         <SignalHistoryTable
           signals={signals}
           nowMs={nowMs}
-          onClearHistory={() => setSignals([])}
+          onClearHistory={() => {
+            // v2.9.0 — پاک‌سازی ماندگار: لغو upsert در انتظار + حذف محلی + DELETE گارددار سرور
+            cancelPendingPush();
+            setSignals([]);
+            void (async () => {
+              await clearServerSignals();
+              setServerStats(await fetchServerStats());
+            })();
+          }}
           onManualSettle={handleManualSettleSignal}
         />
       </main>

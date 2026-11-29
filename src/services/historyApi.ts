@@ -9,8 +9,10 @@ import { reconcileSettledRecord } from '../engine/settlement';
 
 const PUSH_DEBOUNCE_MS = 2500;
 const MAX_RECORDS = 100;
+/** v2.9.0 — نشانگر ماندگار «تاریخچه پاک‌شد»: hydrate رکوردهای کهن‌تر از این زمان را نمی‌آورد */
+export const HISTORY_CLEARED_AT_KEY = 'bainer_history_cleared_at';
 
-let pushTimer: number | null = null;
+let pushTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingRecords: Map<string, SignalRecord> = new Map();
 
 export interface ServerSyncStatus {
@@ -93,6 +95,49 @@ export async function fetchServerSignals(limit = MAX_RECORDS): Promise<SignalRec
   }
 }
 
+/** v2.9.0 — لغو upsert در انتظار: پس از پاک‌سازی، رکوردهای صف نباید دوباره به سرور برگردند */
+export function cancelPendingPush(): void {
+  pendingRecords = new Map();
+  if (pushTimer !== null && typeof globalThis.clearTimeout === 'function') {
+    globalThis.clearTimeout(pushTimer);
+  }
+  pushTimer = null;
+}
+
+/** v2.9.0 — زمان آخرین پاک‌سازی عمدی تاریخچه (۰ = هرگز) */
+export function getHistoryClearedAt(): number {
+  try {
+    return Number(localStorage.getItem(HISTORY_CLEARED_AT_KEY)) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** v2.9.0 — پاک‌سازی ماندگار: DELETE گارددار روی سرور + ثبت نشانگر محلی
+ *  حتی در شکست شبکه، نشانگر ثبت می‌شود (قصد کاربر ماندگار است؛ رکوردهای کهن
+ *  در hydrate بعدی فیلتر می‌شوند — شکست نرم) */
+export async function clearServerSignals(): Promise<boolean> {
+  try {
+    const res = await fetch('/api/signals', {
+      method: 'DELETE',
+      headers: { 'X-Confirm': 'bainer-clear-history' },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    lastStatus = { available: true };
+    return true;
+  } catch (e) {
+    lastStatus = { available: false, lastError: (e as Error).message };
+    return false;
+  } finally {
+    try {
+      localStorage.setItem(HISTORY_CLEARED_AT_KEY, String(Date.now()));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+}
+
 export interface ServerStats {
   available: boolean;
   settled: number;
@@ -133,7 +178,7 @@ export function queuePushSignals(records: SignalRecord[]): void {
     pendingRecords.set(r.id, r);
   }
   if (pushTimer !== null) return;
-  pushTimer = window.setTimeout(async () => {
+  pushTimer = globalThis.setTimeout(async () => {
     pushTimer = null;
     const batch = Array.from(pendingRecords.values()).slice(0, MAX_RECORDS);
     pendingRecords = new Map();

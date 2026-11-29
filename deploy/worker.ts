@@ -121,8 +121,8 @@ function json(data: unknown, status = 200): Response {
 
 const CORS_HEADERS: Record<string, string> = {
   'access-control-allow-origin': '*',
-  'access-control-allow-methods': 'GET,POST,OPTIONS',
-  'access-control-allow-headers': 'Content-Type',
+  'access-control-allow-methods': 'GET,POST,DELETE,OPTIONS',
+  'access-control-allow-headers': 'Content-Type, X-Confirm',
 };
 
 function preflight(): Response {
@@ -687,6 +687,25 @@ async function postSignals(env: Env, request: Request): Promise<Response> {
   }
 }
 
+/** v2.9.0 — پاک‌سازی ماندگار تاریخچه (درخواست کاربر: «چرا تاریخچه را پاک می‌کنم باز برمی‌گردد»)
+ *  DELETE /api/signals با هدر تأیید X-Confirm — جدول signal_records را کامل خالی می‌کند.
+ *  کلاینت پس از پاک‌سازی نشانگر clearedAt را ذخیره می‌کند تا hydrateِ در پرواز،
+ *  رکوردهای کهن را برنگرداند. گارد هدر کلیدِ مردگی است، احراز هویت نیست —
+ *  دادهٔ این جدول از اساس کلاینت‌محور و عمومی است (noQA در worklog). */
+async function clearSignals(env: Env, request: Request): Promise<Response> {
+  if (request.headers.get('x-confirm') !== 'bainer-clear-history') {
+    return json({ available: false, error: 'Missing X-Confirm guard' }, 400);
+  }
+  const db = createTursoClient(env);
+  if (!db.available) return json({ available: false, error: 'Turso secrets not configured' }, 503);
+  try {
+    const result = await db.execute('DELETE FROM signal_records');
+    return json({ available: true, cleared: result.rowsAffected ?? 0, clearedAt: Date.now() });
+  } catch (e) {
+    return json({ available: false, error: (e as Error).message }, 503);
+  }
+}
+
 async function getStats(env: Env): Promise<Response> {
   const db = createTursoClient(env);
   if (!db.available) return json({ available: false, settled: 0, wins: 0, losses: 0, winRate: null });
@@ -843,6 +862,10 @@ const worker: Handler = {
       return postSignals(env, request);
     }
 
+    if (url.pathname === '/api/signals' && request.method === 'DELETE') {
+      return clearSignals(env, request);
+    }
+
     if (url.pathname === '/api/stats') {
       return getStats(env);
     }
@@ -852,9 +875,9 @@ const worker: Handler = {
       return json({
         ok: true,
         service: 'quant-oracle',
-        version: '2.8.0',
+        version: '2.9.0',
         db: db.available,
-        // v2.8.0 - 14 gate fa'al: mtf-ema50-200 va adx be yaddasht-e kalibrasyon monteqel shodand
+        // v2.9.0 - kalibrasyon-e dawr-e dovom: layeh 3->2 · conf 68->65 · flat-magnet & ob-os-unconfirmed -> yaddasht
         gates: [
           'circuit-breaker', 'news-blocker', 'news-impact', 'btc-shock',
           'timer-direction', 'choppiness', 'wick-body', 'atr-gate', 'crowded-setup-70',
