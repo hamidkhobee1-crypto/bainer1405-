@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker — پورت API سرور (server.ts) برای Workers + Assets — v2.7.0
+ * Cloudflare Worker — پورت API سرور (server.ts) برای Workers + Assets — v2.8.0
  *
  * مسیرها:
  *   GET  /api/health                       سلامت + نسخه (+ Turso available)
@@ -234,23 +234,36 @@ async function fetchKlinesChain(
   instId: string,
   tf: keyof typeof TF_MAP
 ): Promise<{ candles: Candle[]; source: string; diag?: string[] }> {
-  try {
-    return { candles: await fetchBinanceKlines(symbol, tf), source: 'binance_vision' };
-  } catch (binanceErr) {
+  const attempt = async (): Promise<{ candles: Candle[]; source: string; diag?: string[] }> => {
     try {
-      return { candles: await fetchOkxKlines(instId, tf), source: 'okx' };
-    } catch (okxErr) {
+      return { candles: await fetchBinanceKlines(symbol, tf), source: 'binance_vision' };
+    } catch (binanceErr) {
       try {
-        return {
-          candles: await fetchBybitKlines(symbol, tf),
-          source: 'bybit',
-          diag: [`okx:${(okxErr as Error).message}`],
-        };
-      } catch (bybitErr) {
-        throw new Error(
-          `all sources failed: okx:${(okxErr as Error).message} bybit:${(bybitErr as Error).message} binance:${(binanceErr as Error).message}`
-        );
+        return { candles: await fetchOkxKlines(instId, tf), source: 'okx' };
+      } catch (okxErr) {
+        try {
+          return {
+            candles: await fetchBybitKlines(symbol, tf),
+            source: 'bybit',
+            diag: [`okx:${(okxErr as Error).message}`],
+          };
+        } catch (bybitErr) {
+          throw new Error(
+            `all sources failed: okx:${(okxErr as Error).message} bybit:${(bybitErr as Error).message} binance:${(binanceErr as Error).message}`
+          );
+        }
       }
+    }
+  };
+  // v2.8.0 - yek talash-e mojadad pas az 300ms: moj-e 429-e OKX/Binance gozarast
+  try {
+    return await attempt();
+  } catch (firstErr) {
+    await new Promise((r) => setTimeout(r, 300));
+    try {
+      return await attempt();
+    } catch {
+      throw firstErr;
     }
   }
 }
@@ -596,6 +609,32 @@ function signalWireGuard(r: unknown): SignalWire | null {
   };
 }
 
+/** v2.8.0 — ترمیم خوانش رکوردهای قدیمی (درخواست کاربر: مساوی هرگز «بازنده» نیست):
+ *  DOGEUSDT زنده: entry=close=0.05881 با موتور قدیمی LOSS شده بود؛
+ *  AVAXUSDT زنده: 6.797/6.805 با dec=2 در جدول هر دو «6.80» دیده می‌شد ولی LOSS بود.
+ *  داوری نمایش‌سازگار روی همین ردیف اعمال و در پاسخ خوانش تصحیح می‌شود؛
+ *  کلاینت همین رکوردِ اصلاح‌شده را در upsert بعدی برمی‌گرداند → Turso خود-ترمیم می‌شود. */
+function reconcileWireRow(row: Record<string, unknown>): Record<string, unknown> {
+  const status = String(row.status ?? '');
+  if (status !== 'WIN' && status !== 'LOSS') return row;
+  const entry = Number(row.entry_price);
+  const close = Number(row.close_price);
+  const decimals = Number(row.decimals ?? 2);
+  if (!Number.isFinite(entry) || !Number.isFinite(close) || !Number.isFinite(decimals)) return row;
+  const q = (v: number) => Number(v.toFixed(Math.max(0, Math.min(10, Math.round(decimals)))));
+  const e = q(entry);
+  const c = q(close);
+  let next: string;
+  if (e === c) {
+    next = 'TIE';
+  } else {
+    const dir = String(row.direction) === 'PUT' ? 'PUT' : 'CALL';
+    next = dir === 'CALL' ? (c > e ? 'WIN' : 'LOSS') : (c < e ? 'WIN' : 'LOSS');
+  }
+  if (next === status) return row;
+  return { ...row, status: next, entry_price: e, close_price: c };
+}
+
 async function getSignals(env: Env, limit: number): Promise<Response> {
   const db = createTursoClient(env);
   if (!db.available) return json({ available: false, records: [] });
@@ -609,7 +648,7 @@ async function getSignals(env: Env, limit: number): Promise<Response> {
        ORDER BY issued_at DESC
        LIMIT ${safeLimit}`
     );
-    return json({ available: true, records: result.rows });
+    return json({ available: true, records: (result.rows as Record<string, unknown>[]).map(reconcileWireRow) });
   } catch (e) {
     return json({ available: false, error: (e as Error).message }, 503);
   }
@@ -813,11 +852,12 @@ const worker: Handler = {
       return json({
         ok: true,
         service: 'quant-oracle',
-        version: '2.7.0',
+        version: '2.8.0',
         db: db.available,
+        // v2.8.0 - 14 gate fa'al: mtf-ema50-200 va adx be yaddasht-e kalibrasyon monteqel shodand
         gates: [
-          'circuit-breaker', 'news-blocker', 'news-impact', 'btc-shock', 'mtf-ema50-200',
-          'timer-direction', 'choppiness', 'adx', 'wick-body', 'atr-gate', 'no-trade-80',
+          'circuit-breaker', 'news-blocker', 'news-impact', 'btc-shock',
+          'timer-direction', 'choppiness', 'wick-body', 'atr-gate', 'crowded-setup-70',
           'order-book-imbalance', 'cvd', 'dynamic-weights', 'backtest-winrate', 'walk-forward',
         ],
       });

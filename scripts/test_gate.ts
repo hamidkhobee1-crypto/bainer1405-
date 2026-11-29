@@ -23,7 +23,7 @@ import {
   newsBlockFor,
   newsImpactFor,
   timerDirectionVote,
-  NO_TRADE_SCORE,
+  CROWDED_SETUP_SCORE,
   wickToBodyExcessive,
   type LayerStatsMap,
 } from '../src/engine/filters';
@@ -133,7 +133,7 @@ check('BTC شارپ → بلوک آلت‌کوین', btcShockBlocksAltcoin(btcRe
 check('BTC شارپ → BTC خودش بلوک نمی‌شود', btcShockBlocksAltcoin(btcRecentMovePct(btcShock), 'BTCUSDT'), false);
 
 // ---- عدم معامله ----
-check('حد نصاب عدم معامله = ۸۰', NO_TRADE_SCORE, 80);
+check('آستانهٔ ستاپ شلوغ = ۷۰ (کالیبراسیون معکوس v2.8.0)', CROWDED_SETUP_SCORE, 70);
 
 // ---- ترمز اضطراری ----
 const mkRec = (i: number, status: SignalRecord['status'], closeTime: number): SignalRecord => ({
@@ -216,6 +216,24 @@ check('تصمیم: بازار رنج → WAIT', dBlocked.finalDirection === 'WAI
 check('تصمیم: دلیل بلوک چاپینس ثبت شده', dBlocked.gateBlocks.some((b) => b.includes('Choppiness')), true);
 const dNews = runDecision(btc, { candles5m: makeCandles(230, { trendPct: 0.3 }), news: [{ title: 'CPI', currency: 'USD', impact: 'High', time: Date.now() }] }, false);
 check('تصمیم: خبر مهم → WAIT', dNews.finalDirection === 'WAIT', true);
+
+// ---- v2.8.0 — کالیبراسیون MTF/ADX: بلوک → یادداشت + سشن‌محوری خبر ----
+const dNoMtfBlock = runDecision(btc, {
+  candles5m: makeCandles(230, { trendPct: 0.3 }),
+  candles15m: makeCandles(220, { trendPct: -0.5 }), // خلاف جهت کاندید صعودی
+  candles1h: makeCandles(220, { trendPct: -0.5 }),
+}, false);
+check('v2.8.0: MTF خلاف جهت → دیگر WAIT اجباری نیست', dNoMtfBlock.gateBlocks.some((b) => b.includes('مولتی‌تایم‌فریم')), false);
+check('v2.8.0: MTF خلاف جهت به یادداشت‌ها رفت', dNoMtfBlock.gateNotes.some((n) => n.includes('MTF خلاف جهت')), true);
+
+const dAdxNote = runDecision(btc, { candles5m: [...makeCandles(200, { trendPct: 0.05 }), ...oscillatingCandles(30)] }, false);
+check('v2.8.0: ADX خنثی دیگر بلوک نیست', dAdxNote.gateBlocks.some((b) => b.includes('ADX')), false);
+
+const dEurNews = runDecision(btc, {
+  candles5m: makeCandles(230, { trendPct: 0.3 }),
+  news: [{ title: 'ECB', currency: 'EUR', impact: 'High', time: Date.now() }],
+}, false);
+check('v2.8.0: خبر EUR روی BTC بلوک نمی‌کند', dEurNews.finalDirection === 'WAIT' && dEurNews.gateBlocks.some((b) => b.includes('خبر')), false);
 
 
 

@@ -230,9 +230,13 @@ export function btcShockBlocksAltcoin(
 }
 
 // ---------------------------------------------------------------------------
-// ۷) دروازهٔ عدم معامله (No-Trade Zone) — امتیاز هم‌پوشانی < ۸۰ از ۱۰۰
+// ۷) دروازهٔ ستاپ شلوغ (v2.8.0 — کالیبراسیون معکوس داده‌محور)
+//    قانون قدیمی «هم‌پوشانی ≥ ۸۰ لازم است» با دو پنجرهٔ تاریخی (۲۱۵۰ سیگنال خام) رد شد:
+//    برد سیگنال‌های با امتیاز ≥۷۰ فقط ~39.5% بود (61/157) در برابر ~50.7% برای <70 —
+//    هم‌گرایی کامل لایه‌ها یعنی «حرکت خرج شده و ورود دیرهنگام»، نه فرصت بهتر.
+//    قانون جدید: امتیاز هم‌پوشانی ≥ ۷۰ → WAIT (ستاپ شلوغ)؛ زیر آن آزاد.
 // ---------------------------------------------------------------------------
-export const NO_TRADE_SCORE = 80;
+export const CROWDED_SETUP_SCORE = 70;
 
 // ---------------------------------------------------------------------------
 // ۸) وزن‌دهی پویا به اندیکاتورها — آمار ۵۰ نمونهٔ اخیر هر لایه
@@ -345,6 +349,10 @@ export function brokerDeviationTooWide(brokerPrice: number, sitePrice: number): 
 
 // ---------------------------------------------------------------------------
 // ۱۱) فیلتر تقویم اقتصادی — بلوک ±۱۵ دقیقه اخبار مهم
+//     v2.8.0 — سشن‌محور: اخبار هر ارز فقط دارایی‌های همان حوزه را هزینه می‌دهد.
+//     USD/ALL → همهٔ دارایی‌ها (ارز مبنا مشترک) · EUR → فقط EURUSD
+//     ارزهای منطقه‌ای دیگر (AUD/JPY/CNY/NZD/...) → روی هیچ دارایی این سبد اثر ندارد
+//     (شاهد زنده: سخنرانی رئیس بانک مرکزی استرالیا تاکنون کل بازار کریپتو را قفل می‌کرد)
 // ---------------------------------------------------------------------------
 export const NEWS_BLOCK_MINUTES = 15;
 
@@ -355,13 +363,26 @@ export interface NewsEvent {
   time: number; // ms epoch
 }
 
+/** ارزهایی که اخبارشان روی این دارایی اعمال می‌شود */
+export function newsCurrenciesForAsset(assetId: string): string[] {
+  if (assetId === 'EURUSD') return ['USD', 'EUR', 'ALL'];
+  return ['USD', 'ALL'];
+}
+
+function newsRelevantToAsset(ev: NewsEvent, assetId: string): boolean {
+  const cur = (ev.currency ?? '').toUpperCase();
+  return newsCurrenciesForAsset(assetId).includes(cur);
+}
+
 export function newsBlockFor(
   events: NewsEvent[] | undefined,
-  nowMs: number
+  nowMs: number,
+  assetId?: string
 ): { blocked: boolean; event?: NewsEvent } {
   if (!events || events.length === 0) return { blocked: false };
+  const relevant = assetId ? events.filter((e) => newsRelevantToAsset(e, assetId)) : events;
   const windowMs = NEWS_BLOCK_MINUTES * 60 * 1000;
-  for (const ev of events) {
+  for (const ev of relevant) {
     if (ev.impact.toLowerCase() !== 'high') continue;
     if (Math.abs(nowMs - ev.time) <= windowMs) return { blocked: true, event: ev };
   }
@@ -436,8 +457,12 @@ export interface NewsImpact {
   note: string;
 }
 
-export function newsImpactFor(events: NewsEvent[] | undefined, nowMs: number): NewsImpact {
-  const blockHit = newsBlockFor(events, nowMs);
+export function newsImpactFor(
+  events: NewsEvent[] | undefined,
+  nowMs: number,
+  assetId?: string
+): NewsImpact {
+  const blockHit = newsBlockFor(events, nowMs, assetId);
   if (blockHit.blocked && blockHit.event) {
     return {
       level: 'blocked',
@@ -449,11 +474,13 @@ export function newsImpactFor(events: NewsEvent[] | undefined, nowMs: number): N
   const empty: NewsImpact = { level: 'none', penalty: 0, note: 'بدون خبر فعال روی سیگنال' };
   if (!events || events.length === 0) return empty;
 
+  const relevant = assetId ? events.filter((e) => newsRelevantToAsset(e, assetId)) : events;
+
   let best: NewsImpact | null = null;
   const pick = (cand: NewsImpact, distanceMin: number) => {
     if (!best || (best.minutesToEvent ?? 1e9) > distanceMin) best = cand;
   };
-  for (const ev of events) {
+  for (const ev of relevant) {
     const impact = ev.impact.toLowerCase();
     const minsTo = Math.round((ev.time - nowMs) / 60000);
     if (impact === 'high' && minsTo > 0 && minsTo <= NEWS_NEAR_HIGH_MIN) {

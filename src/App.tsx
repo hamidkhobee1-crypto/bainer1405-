@@ -30,6 +30,7 @@ import {
   judgeSignal,
   pickApproximateCandle,
   pickExactClosedCandle,
+  reconcileSettledRecord,
   settleQualityForSource,
 } from './engine/settlement';
 import {
@@ -154,7 +155,7 @@ function loadStoredSignals(): SignalRecord[] {
             ? item.candleCloseTime
             : candleOpenTime + FIVE_MINUTES_MS;
 
-        return {
+        return reconcileSettledRecord({
           id: typeof item.id === 'string' ? item.id : `${assetId}-${issuedAt}`,
           issuedAt,
           candleOpenTime,
@@ -198,7 +199,7 @@ function loadStoredSignals(): SignalRecord[] {
             item.settleQuality === 'approximate' || item.settleQuality === 'exact'
               ? item.settleQuality
               : undefined,
-        };
+        });
       });
   } catch {
     return [];
@@ -607,13 +608,22 @@ export default function App() {
         ];
 
         // v2.4.0 — ۴۰ دارایی: دستهٔ ۸تایی برای حفظ کوتاه‌بودن دیوار-ساعتِ اسکن رسمی 00:05
+        // v2.8.0 — جداسازی خطای تک‌دارایی: شکست یک خوراک هرگز کل اسکن رسمی را نمی‌کشد
+        // (قبلاً یک reject در Promise.all بقیهٔ دسته و موج‌های بعدی را حذف می‌کرد و
+        //  رابط کاربری روی پیش‌بینی کهنه می‌ماند = «همیشه WAIT»)
         for (let i = 0; i < orderedAssets.length; i += 8) {
           const batch = orderedAssets.slice(i, i + 8);
           const results = await Promise.all(
-            batch.map((asset) => analyzeAsset(asset.id, isOfficialTrigger, false, false))
+            batch.map(async (asset) => {
+              try {
+                return await analyzeAsset(asset.id, isOfficialTrigger, false, false);
+              } catch {
+                return null; // داراییِ خطاخورده صرف‌نظر می‌شود؛ پیش‌بینی قبلی‌اش باقی می‌ماند
+              }
+            })
           );
           for (let j = 0; j < batch.length; j++) {
-            scannedMap[batch[j].id] = results[j];
+            if (results[j]) scannedMap[batch[j].id] = results[j]!;
           }
         }
 

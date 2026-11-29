@@ -124,3 +124,35 @@ export function settleQualityForSource(
   if (source === 'binance_vision' || source === 'binance') return 'exact';
   return 'approximate';
 }
+
+/**
+ * v2.8.0 — ترمیم رکوردهای قدیمی (درخواست کاربر: «اگر عدد ورود و بسته شدن یکی باشد
+ * نزند بازنده») — دو عیب واقعی در Turso/localStorage:
+ *   A) رکوردهای تسویه‌شده با نسخهٔ قدیمی موتور که مساوی را LOSS ثبت کرده‌اند
+ *      (شاهد زنده: DOGEUSDT entry=close=0.05881 → LOSS)
+ *   B) رکوردهایی که روی float خام داوری شده‌اند اما جدول با decimals نمایش می‌دهد
+ *      (شاهد زنده: AVAXUSDT 6.797/6.805 با dec=2 → نمایش هر دو «6.80» + بازنده)
+ *
+ * قانون: داوری مجدد با judgeSignal (روی اعداد رُند نمایش‌دادنی). اگر وضعیت ذخیره‌شده
+ * با داوری نمایش‌سازگار متفاوت باشد، داوریِ جدید مقدم است — برای رکوردهای موتورِ فعلی
+ * خروجی judgeSignal همان ذخیره‌شده است (بدون اثر)، فقط رکوردهای قدیمی ترمیم می‌شوند.
+ */
+export function reconcileSettledRecord<T extends {
+  status: SignalStatus;
+  direction: SignalDirection;
+  entryPrice: number;
+  closePrice?: number;
+  decimals: number;
+}>(rec: T): T {
+  if (rec.status === 'PENDING' || rec.status === 'TIE') return rec;
+  const { entryPrice, closePrice, decimals } = rec;
+  if (!Number.isFinite(entryPrice) || !Number.isFinite(closePrice as number)) return rec;
+  const verdict = judgeSignal(rec.direction, entryPrice, closePrice as number, decimals);
+  if (verdict.status === rec.status) return rec;
+  return {
+    ...rec,
+    status: verdict.status,
+    entryPrice: verdict.entryPrice,
+    closePrice: verdict.closePrice,
+  };
+}

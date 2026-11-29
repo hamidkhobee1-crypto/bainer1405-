@@ -68,6 +68,17 @@ async function main() {
   check('گیت: آرایهٔ خالی → آزاد', newsBlockFor([], now).blocked === false);
   check('گیت: undefined (فید در دسترس نیست) → آزاد (fail-open)', newsBlockFor(undefined, now).blocked === false);
 
+  // --- v2.8.0 — سشن‌محور بودن گیت خبر (درخواست داده‌محور: اخبار منطقه‌ای کل بازار را قفل نمی‌کند) ---
+  const mkCur = (time: number, currency: string): NewsEvent[] => [
+    { title: 'رویداد منطقه‌ای', currency, impact: 'High', time },
+  ];
+  check('سشن‌محور: AUD High +۱۰ دقیقه روی BTCUSDT → آزاد', newsBlockFor(mkCur(now + 10 * 60_000, 'AUD'), now, 'BTCUSDT').blocked === false);
+  check('سشن‌محور: EUR High +۱۰ دقیقه روی BTCUSDT → آزاد', newsBlockFor(mkCur(now + 10 * 60_000, 'EUR'), now, 'BTCUSDT').blocked === false);
+  check('سشن‌محور: EUR High +۱۰ دقیقه روی EURUSD → بلاک', newsBlockFor(mkCur(now + 10 * 60_000, 'EUR'), now, 'EURUSD').blocked === true);
+  check('سشن‌محور: USD High +۱۰ دقیقه روی BTCUSDT → بلاک', newsBlockFor(mkCur(now + 10 * 60_000, 'USD'), now, 'BTCUSDT').blocked === true);
+  check('سشن‌محور: ALL High +۱۰ دقیقه روی هر دارایی → بلاک', newsBlockFor(mkCur(now + 10 * 60_000, 'All'), now, 'SOLUSDT').blocked === true);
+  check('سشن‌محور: بدون assetId → رفتار قدیمی (همه‌جا بلاک)', newsBlockFor(mkCur(now + 10 * 60_000, 'AUD'), now).blocked === true);
+
   // رویدادهای High واقعی هفته روی گیت: هیچ بلوکی برای «الان» نباید جعلی باشد
   const realHit = newsBlockFor(high, now);
   console.log(`      گیت روی High واقعی همین حالا: ${realHit.blocked ? `بلاک (${realHit.event?.title})` : 'آزاد — رویداد پرنقاطی در ±۱۵ دقیقه نیست'}`);

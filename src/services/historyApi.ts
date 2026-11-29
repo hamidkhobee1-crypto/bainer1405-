@@ -5,6 +5,7 @@
  */
 
 import type { SignalRecord } from '../types/trading';
+import { reconcileSettledRecord } from '../engine/settlement';
 
 const PUSH_DEBOUNCE_MS = 2500;
 const MAX_RECORDS = 100;
@@ -48,7 +49,8 @@ function fromWire(row: Record<string, unknown>): SignalRecord | null {
   try {
     const reasonsRaw = typeof row.reasons === 'string' ? row.reasons : '[]';
     const parsedReasons = JSON.parse(reasonsRaw);
-    return {
+    // v2.8.0 — ترمیم رکوردهای قدیمی هنگام خواندن از سرور (مساوی هرگز بازنده نیست)
+    return reconcileSettledRecord({
       id: String(row.id),
       issuedAt: Number(row.issued_at),
       candleOpenTime: Number(row.candle_open_time),
@@ -69,7 +71,7 @@ function fromWire(row: Record<string, unknown>): SignalRecord | null {
         : undefined,
       decimals: Number(row.decimals ?? 2),
       reasons: Array.isArray(parsedReasons) ? parsedReasons.map(String) : [],
-    };
+    });
   } catch {
     return null;
   }

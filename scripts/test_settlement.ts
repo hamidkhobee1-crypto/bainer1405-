@@ -10,8 +10,10 @@ import {
   judgeSignal,
   pickApproximateCandle,
   pickExactClosedCandle,
+  reconcileSettledRecord,
   settleQualityForSource,
 } from '../src/engine/settlement';
+import type { SignalRecord } from '../src/types/trading';
 import { Candle, SignalDirection } from '../src/types/trading';
 
 const FIVE = 5 * 60_000;
@@ -249,11 +251,65 @@ async function scenario8LiveBinance(): Promise<void> {
   );
 }
 
+/**
+ * سناریو ۹ (v2.8.0) — ترمیم رکوردهای قدیمی: «اگر عدد ورود و بسته شدن یکی باشد، بازنده نیست»
+ * دو عیب واقعی زندهٔ Turso: DOGEUSDT (مساوی مطلق → LOSS) و AVAXUSDT (نمایش رُند مساوی → LOSS)
+ */
+function legacyRecord(id: string, dir: 'CALL' | 'PUT', entry: number, close: number, decimals: number): SignalRecord {
+  return {
+    id,
+    issuedAt: 1_700_000_000_000,
+    candleOpenTime: 1_700_000_000_000,
+    candleCloseTime: 1_700_000_300_000,
+    assetId: id.replace(/-\d+$/, '') as SignalRecord['assetId'],
+    assetLabel: id,
+    direction: dir,
+    confidence: 80,
+    entryPrice: entry,
+    closePrice: close,
+    status: 'LOSS', // فرض: موتور قدیمی این‌طور ثبت کرده
+    reasons: [],
+    decimals,
+  };
+}
+
+async function scenario9ReconcileLegacy(): Promise<void> {
+  console.log('\n--- سناریو ۹ — ترمیم رکوردهای قدیمی (v2.8.0) ---');
+
+  // A) مساوی مطلق (شاهد زنده: DOGEUSDT 0.05881/0.05881 dec=5)
+  const doge = reconcileSettledRecord(legacyRecord('DOGEUSDT-1795782261072', 'PUT', 0.05881, 0.05881, 5));
+  check('ترمیم: مساوی مطلق → TIE (نه بازنده)', doge.status, 'TIE');
+  check('ترمیم: عدد ورود دست‌نخورده', doge.entryPrice, 0.05881);
+
+  // B) نمایش رُندِ مساوی (شاهد زنده: AVAXUSDT 6.797/6.805 dec=2 → هر دو «6.80»)
+  const avax = reconcileSettledRecord(legacyRecord('AVAXUSDT-1795771815427', 'PUT', 6.797, 6.805, 2));
+  check('ترمیم: مساوی در نمایش رُند → TIE', avax.status, 'TIE');
+  check('ترمیم: عدد نمایش‌شدهٔ ورود == تسویه', Number(avax.entryPrice.toFixed(2)), Number(avax.closePrice!.toFixed(2)));
+
+  // C) رکورد موتور فعلی: وضعیت صحیح دست‌نخورده می‌ماند
+  const winCall = reconcileSettledRecord(legacyRecord('BTCUSDT-1', 'CALL', 59000, 59200, 1));
+  check('ترمیم: WIN واقعی → دست‌نخورده', winCall.status, 'WIN');
+  const lossPut = reconcileSettledRecord(legacyRecord('BTCUSDT-2', 'PUT', 59000, 59200, 1));
+  check('ترمیم: LOSS واقعی (PUT با close بالاتر) → دست‌نخورده', lossPut.status, 'LOSS');
+
+  // D) باخت قدیمی که داوری درست WIN است → ترمیم می‌شود (قاعدهٔ نمایش‌سازگاری)
+  const wrongLoss = reconcileSettledRecord(legacyRecord('SOLUSDT-1', 'CALL', 100, 101, 1));
+  check('ترمیم: LOSS قدیمی که داوری درست WIN است → WIN', wrongLoss.status, 'WIN');
+
+  // E) PENDING/TIE هرگز تغییر نمی‌کند؛ closePrice نامعتبر هم بی‌اثر است
+  const pending = reconcileSettledRecord({ ...legacyRecord('X-1', 'CALL', 1, 1, 2), status: 'PENDING' as const, closePrice: undefined });
+  check('ترمیم: PENDING → دست‌نخورده', pending.status, 'PENDING');
+  const tie = reconcileSettledRecord({ ...legacyRecord('X-2', 'CALL', 1, 1, 2), status: 'TIE' as const });
+  check('ترمیم: TIE → دست‌نخورده', tie.status, 'TIE');
+}
+
 scenario8LiveBinance()
   .catch((err: Error) => {
     console.log(`SKIP — دسترسی زندهٔ بایننس در این محیط موجود نیست (${err.message})`);
   })
+  .then(() => scenario9ReconcileLegacy())
   .finally(() => {
+
     console.log('\n==========================================================');
     console.log(`نتیجه: ${passCount} PASS / ${failCount} FAIL`);
     console.log('==========================================================');

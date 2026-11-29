@@ -3,17 +3,22 @@
  *
  * زنجیرهٔ گیت‌ها (ارزان به گران، قطعی):
  *   0) ترمز اضطراری (Circuit Breaker)
- *   1) فیلتر تقویم اقتصادی (±۱۵ دقیقه اخبار مهم)
+ *   1) فیلتر تقویم اقتصادی (±۱۵ دقیقه اخبار مهم — v2.8.0 سشن‌محور: فقط USD/ALL روی کریپتو، EUR هم برای EURUSD)
  *   2) همبستگی بیت‌کوین (حرکت شارپ > 0.5٪ → توقف آلت‌کوین)
- *   3) تاییدیه مولتی‌تایم‌فریم (EMA50/200 شیب 15m و 1h)
- *   4) چاپینس ایندکس (> 61.8)
- *   5) ADX خنثی (< 15)
- *   6) نسبت سایه به بدنه (۳ کندل اخیر)
- *   7) دروازهٔ نوسان ATR (مرده / انفجاری)
- *   8) موتور ۹ لایه (شامل دروازه‌های داخلی خودش)
- *   9) عدم تعادل دفتر سفارشات + دیوار خرید/فروش (±۲٪)
- *  10) هم‌جهتی CVD
- *  11) دروازهٔ عدم معامله (امتیاز هم‌پوشانی ≥ ۸۰ از ۱۰۰)
+ *   3) چاپینس ایندکس (> 61.8)
+ *   4) نسبت سایه به بدنه (۳ کندل اخیر)
+ *   5) دروازهٔ نوسان ATR (مرده / انفجاری)
+ *   6) موتور ۹ لایه (شامل دروازه‌های داخلی خودش)
+ *   7) عدم تعادل دفتر سفارشات + دیوار خرید/فروش (±۲٪)
+ *   8) هم‌جهتی CVD
+ *   9) دروازهٔ ستاپ شلوغ (امتیاز هم‌پوشانی ≥ ۷۰ → WAIT — کالیبراسیون معکوس v2.8.0)
+ *
+ *   v2.8.0 — کالیبراسیون داده‌محور با پروب ۲۱۵۰ سیگنال خام در دو پنجرهٔ تاریخی:
+ *   MTF (EMA50/200 در 15m/1h) و ADX از زنجیرهٔ بلوک حذف شدند و به «یادداشت» تبدیل شدند،
+ *   چون سیگنال‌های بلوک‌شدهٔ آن‌ها برد بالاتری داشتند (MTF: 52.3%/56.6% بلوکی در برابر
+ *   46.5%/48.9% پاس؛ ADX: تفاوت بی‌معنا). این گیت‌ها سرمایه را محافظت نمی‌کردند،
+ *   بلکه بهترین فرصت‌ها را حذف می‌کردند. جزئیات: scripts/probe_gate_calibration.ts
+ *   (مفاد کامل در worklog v2.8.0)
  *
  * خروجی همیشه «تصمیم» است: CALL / PUT / WAIT با دلایل کامل، بازهٔ ورود مجاز
  * و (در صورت اجرای بک‌تست) نرخ برد واقعی استراتژی روی کندل‌های اخیر.
@@ -35,7 +40,7 @@ import {
   mtfVerdict,
   newsImpactFor,
   timerDirectionVote,
-  NO_TRADE_SCORE,
+  CROWDED_SETUP_SCORE,
   wickToBodyExcessive,
   type BreakerState,
   type LayerStatsMap,
@@ -142,7 +147,8 @@ export function runDecision(
   }
 
   // 1) تقویم اقتصادی — بلوک ±۱۵ دقیقه + تأثیر گرِیف نزدیکی خبر روی اطمینان
-  const newsImpact = newsImpactFor(ctx.news, nowMs);
+  //    v2.8.0 — سشن‌محور: ارزهای منطقه‌ای روی دارایی‌های این سبد اثر ندارند
+  const newsImpact = newsImpactFor(ctx.news, nowMs, asset.id);
   if (newsImpact.level === 'blocked' && newsImpact.event) {
     pushBlock(blocks, newsImpact.note);
   } else if (newsImpact.level !== 'none') {
@@ -181,12 +187,11 @@ export function runDecision(
     );
   }
 
-  // 3) مولتی‌تایم‌فریم
+  // 3) مولتی‌تایم‌فریم — v2.8.0: از «بلوک» به «یادداشت» (کالیبراسیون دو پنجره‌ای:
+  //    برد سیگنال‌های خلاف MTF بالاتر بود — این گیت بهترین فرصت‌ها را حذف می‌کرد)
   const mtf = mtfVerdict(ctx.candles15m, ctx.candles1h, candidateDir);
   if (!mtf.pass) {
-    pushBlock(blocks, `فیلتر مولتی‌تایم‌فریم: ${mtf.note}`);
-  } else if (mtf.slope15 !== 'unknown' || mtf.slope1h !== 'unknown') {
-    notes.push(mtf.note);
+    notes.push(`MTF خلاف جهت کاندید (یادداشت کالیبراسیون v2.8.0 — دیگر بلوک نیست): ${mtf.note}`);
   } else {
     notes.push(mtf.note);
   }
@@ -196,10 +201,10 @@ export function runDecision(
     pushBlock(blocks, 'شاخص Choppiness بالای 61.8 — بازار رنج و در حال شکار استاپ (لغو همهٔ سیگنال‌ها)');
   }
 
-  // 5) ADX
+  // 5) ADX — v2.8.0: از «بلوک» به «یادداشت» (کالیبراسیون: تفاوت برد بی‌معنا بود)
   const adx = averageDirectionalIndex(primary);
   if (adx !== null && adx < ADX_DEAD_THRESHOLD) {
-    pushBlock(blocks, `ADX خنثی (${adx.toFixed(1)} < ${ADX_DEAD_THRESHOLD}) — بازار بدون روند قابل معامله`);
+    notes.push(`ADX خنثی (${adx.toFixed(1)} < ${ADX_DEAD_THRESHOLD}) — یادداشت کالیبراسیون v2.8.0: دیگر بلوک نیست`);
   }
 
   // 6) سایه به بدنه
@@ -273,9 +278,11 @@ export function runDecision(
     notes.push('دادهٔ CVD در دسترس نیست — این گیت نادیده گرفته شد');
   }
 
-  // 11) دروازهٔ عدم معامله — امتیاز هم‌پوشانی ≥ ۸۰ از ۱۰۰
+  // 9) دروازهٔ ستاپ شلوغ — v2.8.0 کالیبراسیون معکوس (قبلاً: «≥۸۰ لازم» که با داده رد شد:
+  //    سبدِ گذرانندهٔ آن فقط ۳.۵٪ سیگنال‌ها با برد 39-42% بود؛ این گیت عامل اصلی
+  //    «همیشه WAIT» بود). قانون جدید: ≥۷۰ یعنی همهٔ لایه‌ها یک‌جهت — ورود دیرهنگام.
   const overlapScore = Math.max(base.callScore, base.putScore);
-  const overlapPass = overlapScore >= NO_TRADE_SCORE;
+  const overlapPass = overlapScore < CROWDED_SETUP_SCORE;
   const finalDirection: SignalDirection =
     blocks.length > 0 || base.direction === 'WAIT' || !overlapPass
       ? 'WAIT'
@@ -284,7 +291,7 @@ export function runDecision(
   if (!overlapPass && base.direction !== 'WAIT' && blocks.length === 0) {
     pushBlock(
       blocks,
-      `امتیاز هم‌پوشانی شرایط ${overlapScore} از ${NO_TRADE_SCORE} — در انتظار شرایط مناسب`
+      `ستاپ شلوغ: امتیاز هم‌پوشانی ${overlapScore} ≥ ${CROWDED_SETUP_SCORE} — حرکت خرج شده و ورود دیرهنگام (کالیبراسیون v2.8.0)`
     );
   }
 
@@ -377,7 +384,7 @@ export function backtestStrategy(
     if (wickToBodyExcessive(slice)) { evaluated++; continue; }
     if (atrGateVerdict(slice, opts.tf ?? '5m') !== 'ok') { evaluated++; continue; }
     const overlapScore = Math.max(base.callScore, base.putScore);
-    if (overlapScore < NO_TRADE_SCORE) { evaluated++; continue; }
+    if (overlapScore >= CROWDED_SETUP_SCORE) { evaluated++; continue; }
 
     const next = candles[i + 1];
     const verdict = judgeSignal(candidateDir, candles[i].close, next.close, asset.decimals);
