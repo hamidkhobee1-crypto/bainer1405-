@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, BarChart3, Eye, EyeOff, Maximize2, Minimize2, TrendingUp } from 'lucide-react';
 import { AssetConfig, Candle, QuantPrediction } from '../types/trading';
 import type { HigherTimeframes } from '../services/marketData';
+import { faDigits } from '../utils/fa';
 import { BezierNeonOverlay } from './BezierNeonOverlay';
 import { QuantPredictionChart } from './QuantPredictionChart';
 
@@ -78,6 +79,12 @@ export function TradingViewChart({
     return () => document.removeEventListener('keydown', onKey);
   }, [expanded]);
 
+  // v2.10.0 — درخواست کاربر: «چارت پیش‌بینی باید با تریدینگ‌ویو هم نمایش داده بشود»
+  // ورود به حالت TradingView به‌طور خودکار پوشش پیش‌بینی را روشن می‌کند (کاربر می‌تواند خاموش کند)
+  useEffect(() => {
+    if (chartMode === 'tradingview') setShowNeonOverlay(true);
+  }, [chartMode]);
+
   useEffect(() => {
     if (chartMode !== 'tradingview') return;
     const container = containerRef.current;
@@ -122,6 +129,28 @@ export function TradingViewChart({
   }, [asset.tvSymbol, chartMode, chartTf]);
 
   const showNeon = chartTf === '5m' && chartMode === 'quant';
+  // v2.10.0 — پوشش پیش‌بینی در حالت TradingView هم فعال می‌شود (مسیر بزیه + مخروط پراکندگی + کارت جهت)
+  const showTvOverlay = chartMode === 'tradingview' && !widgetError;
+  // HUD دقیق موتور — تراز کانواس روی iframe شخص ثالث تقریبی است؛ اعداد رسمی فقط اینجا
+  const entryStr = prediction
+    ? prediction.entryPrice.toLocaleString('en-US', {
+        minimumFractionDigits: asset.decimals,
+        maximumFractionDigits: asset.decimals,
+      })
+    : '';
+  const clock = `${String(Math.floor(remainingSeconds / 60)).padStart(2, '0')}:${String(
+    remainingSeconds % 60
+  ).padStart(2, '0')}`;
+  const waitGap =
+    prediction && prediction.direction === 'WAIT' && prediction.thresholdInfo
+      ? prediction.thresholdInfo.hardBlocked
+        ? 'بلوک سخت فعال — این چرخه سیگنال نمی‌دهد'
+        : prediction.thresholdInfo.minConfRequired > prediction.confidence
+        ? `فاصلهٔ ${faDigits(
+            prediction.thresholdInfo.minConfRequired - prediction.confidence
+          )} واحد تا آستانهٔ صدور ${faDigits(prediction.thresholdInfo.minConfRequired)}٪`
+        : undefined
+      : undefined;
 
   // v2.6.0 — شبیه‌ساز کندل بعدی برای تایم‌فریم‌های 5m و 15m (درخواست کاربر: «چرا در ۱۵ دقیقه شبیه‌ساز نیست؟»)
   const simTf = chartTf === '5m' || chartTf === '15m';
@@ -182,7 +211,66 @@ export function TradingViewChart({
           remainingSeconds={remainingSeconds}
           mode={chartMode}
           visible={showNeonOverlay}
+          periodMs={signalPeriodMs}
         />
+      )}
+
+      {/* v2.10.0 — پیش‌بینی روی چارت واقعی TradingView: پوشش هنری + HUD دقیق اعداد موتور */}
+      {showTvOverlay && (
+        <BezierNeonOverlay
+          asset={asset}
+          candles={tfCandles}
+          prediction={prediction}
+          remainingSeconds={remainingSeconds}
+          mode="tradingview"
+          visible={showNeonOverlay}
+          periodMs={signalPeriodMs}
+        />
+      )}
+      {showTvOverlay && (
+        <div className="pointer-events-none absolute inset-x-2 bottom-2 z-30 rounded-xl border border-[#1E293B]/80 bg-[#090D16]/88 px-3 py-2 backdrop-blur-md">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[10px] font-medium text-slate-500">پیش‌بینی موتور</span>
+              {prediction ? (
+                <>
+                  {prediction.direction === 'CALL' ? (
+                    <span className="rounded-md border border-emerald-500/30 bg-emerald-500/15 px-1.5 py-0.5 text-[11px] font-bold text-emerald-300">
+                      خرید CALL
+                    </span>
+                  ) : prediction.direction === 'PUT' ? (
+                    <span className="rounded-md border border-rose-500/30 bg-rose-500/15 px-1.5 py-0.5 text-[11px] font-bold text-rose-300">
+                      فروش PUT
+                    </span>
+                  ) : (
+                    <span className="rounded-md border border-amber-500/30 bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-bold text-amber-300">
+                      انتظار WAIT
+                    </span>
+                  )}
+                  <span className="text-[11px] text-slate-300">
+                    اطمینان {faDigits(prediction.confidence)}٪
+                  </span>
+                  <span dir="ltr" className="font-mono text-[11px] text-slate-400">
+                    {faDigits(entryStr)}
+                  </span>
+                </>
+              ) : (
+                <span className="text-[11px] text-slate-400">در انتظار ارزیابی موتور…</span>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              {waitGap && <span className="text-[11px] text-amber-300/80">{waitGap}</span>}
+              {prediction && (
+                <span className="font-mono text-[11px] text-slate-300">
+                  بسته‌شدن {faDigits(clock)}
+                </span>
+              )}
+            </div>
+          </div>
+          <p className="mt-1 text-[10px] leading-3 text-slate-500">
+            مسیر و مخروط روی چارت تریدینگ‌ویو تقریبی است — اعداد دقیق تصمیم موتور در همین نوار
+          </p>
+        </div>
       )}
     </div>
   );
@@ -233,13 +321,17 @@ export function TradingViewChart({
           ))}
         </div>
 
-        {/* Neon Canvas Trajectory Overlay Toggle — فقط روی 5m معنا دارد */}
-        {showNeon && (
+        {/* Neon Canvas Trajectory Overlay Toggle — v2.10.0: در حالت TradingView هم (پوشش پیش‌بینی) */}
+        {(showNeon || showTvOverlay) && (
           <button
             type="button"
             onClick={() => setShowNeonOverlay((prev) => !prev)}
             aria-pressed={showNeonOverlay}
-            title="پوشش مسیر نئون روی پیش‌بینی کندل بعدی (تزئینی)"
+            title={
+              showTvOverlay
+                ? 'نمایش/پنهان‌سازی مسیر پیش‌بینی روی چارت تریدینگ‌ویو'
+                : 'پوشش مسیر نئون روی پیش‌بینی کندل بعدی (تزئینی)'
+            }
             className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
               showNeonOverlay
                 ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-300'
@@ -251,7 +343,9 @@ export function TradingViewChart({
             ) : (
               <EyeOff className="h-3.5 w-3.5" />
             )}
-            <span className="hidden sm:inline">مسیر نئون</span>
+            <span className="hidden sm:inline">
+              {showTvOverlay ? 'پوشش پیش‌بینی' : 'مسیر نئون'}
+            </span>
           </button>
         )}
 

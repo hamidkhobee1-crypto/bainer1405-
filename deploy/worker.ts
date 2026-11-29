@@ -875,9 +875,10 @@ const worker: Handler = {
       return json({
         ok: true,
         service: 'quant-oracle',
-        version: '2.9.0',
+        version: '2.10.0',
         db: db.available,
         // v2.9.0 - kalibrasyon-e dawr-e dovom: layeh 3->2 · conf 68->65 · flat-magnet & ob-os-unconfirmed -> yaddasht
+        // v2.10.0 - namayesh-e pishbini rooye chart TradingView (overlay + HUD daghigh-e motor)
         gates: [
           'circuit-breaker', 'news-blocker', 'news-impact', 'btc-shock',
           'timer-direction', 'choppiness', 'wick-body', 'atr-gate', 'crowded-setup-70',

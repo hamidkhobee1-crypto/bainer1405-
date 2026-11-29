@@ -1,5 +1,4 @@
 import { memo, useEffect, useMemo, useRef } from 'react';
-import { FIVE_MINUTES_MS } from '../constants/assets';
 import { AssetConfig, Candle, QuantPrediction } from '../types/trading';
 
 interface BezierNeonOverlayProps {
@@ -9,6 +8,8 @@ interface BezierNeonOverlayProps {
   remainingSeconds: number;
   mode: 'quant' | 'tradingview';
   visible: boolean;
+  /** v2.10.0 — پریود رسمی سیگنال (۵m یا ۱۵m) برای حلقهٔ پیشرفت، خطوط افق و برچسب بسته‌شدن — قبلاً ۳۰۰s هاردکد بود */
+  periodMs?: number;
 }
 
 interface Point2D {
@@ -101,6 +102,7 @@ export const BezierNeonOverlay = memo(function BezierNeonOverlay({
   remainingSeconds,
   mode,
   visible,
+  periodMs = 300_000,
 }: BezierNeonOverlayProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const remainingRef = useRef<number>(remainingSeconds);
@@ -218,6 +220,11 @@ export const BezierNeonOverlay = memo(function BezierNeonOverlay({
 
     const ctx = canvas.getContext('2d', { alpha: true });
     if (!ctx) return;
+
+    // v2.10.0 — پریود رسمی سیگنال به‌جای ۵ دقیقهٔ هاردکد (سازگار با سیگنال ۱۵m)
+    const periodSecs = Math.max(60, periodMs / 1000);
+    const gridMs = Math.max(60_000, periodMs);
+    const horizonStepMin = Math.max(1, Math.round(gridMs / 300_000));
 
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     let rafId = 0;
@@ -372,7 +379,8 @@ export const BezierNeonOverlay = memo(function BezierNeonOverlay({
             x: startX + dx * (m / 5),
             topY,
             bottomY: plotBottomY,
-            label: m === 5 ? closeLabel : `+${m}m`,
+            // v2.10.0 — برچسب افق بر پایهٔ پریود واقعی سیگنال (۵m: +۱..+۵m · ۱۵m: +۳..+۱۵m)
+            label: m === 5 ? closeLabel : `+${m * horizonStepMin}m`,
             isLast: m === 5,
           });
         }
@@ -454,10 +462,10 @@ export const BezierNeonOverlay = memo(function BezierNeonOverlay({
       }
 
       const nowMs = Date.now();
-      const bucket = Math.floor(nowMs / FIVE_MINUTES_MS);
+      const bucket = Math.floor(nowMs / gridMs);
       if (bucket !== cachedBucket) {
         cachedBucket = bucket;
-        const nextCandleEnd = (bucket + 2) * FIVE_MINUTES_MS;
+        const nextCandleEnd = (bucket + 2) * gridMs;
         cachedNextCloseStr = new Date(nextCandleEnd).toLocaleTimeString('en-GB', {
           hour: '2-digit',
           minute: '2-digit',
@@ -490,8 +498,8 @@ export const BezierNeonOverlay = memo(function BezierNeonOverlay({
         atrLabel,
       } = quantGeometry;
 
-      const remSecs = Math.max(0, Math.min(299, remainingRef.current));
-      const elapsedRatio = Math.min(1, Math.max(0, (300 - remSecs) / 300));
+      const remSecs = Math.max(0, Math.min(periodSecs - 1, remainingRef.current));
+      const elapsedRatio = Math.min(1, Math.max(0, (periodSecs - remSecs) / periodSecs));
       const isTriggerWindow = remSecs <= 45;
       const isFinal15 = remSecs <= 15;
 
@@ -743,7 +751,7 @@ export const BezierNeonOverlay = memo(function BezierNeonOverlay({
       cancelAnimationFrame(rafId);
       resizeObserver.disconnect();
     };
-  }, [quantGeometry, mode]);
+  }, [quantGeometry, mode, periodMs]);
 
   return (
     <canvas
