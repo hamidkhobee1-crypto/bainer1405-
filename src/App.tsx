@@ -25,6 +25,7 @@ import {
   type DecisionOutcome,
 } from './engine/gatekeeper';
 import { runWalkForwardBacktest, type WalkForwardResult } from './engine/walkforward';
+import { buildAccuracyContext } from './engine/accuracy';
 import { getSessionStatus, selectBestOpportunity } from './engine/quantEngine';
 import {
   APPROX_SETTLE_DELAY_MS,
@@ -587,6 +588,12 @@ export default function App() {
           news: newsEventsRef.current,
           layerStats: loadLayerStats(assetId),
           breakerOverride: breakerState(signalsRef.current, assetId, Date.now()),
+          // v2.15.0 — مدار دقت: عدد اعلامی به برد واقعی (Walk-Forward + زنده) گره می‌خورد
+          accuracy: buildAccuracyContext(
+            wfCacheRef.current.get(assetId)?.result ?? null,
+            signalsRef.current,
+            assetId
+          ),
         }, isOfficialTrigger);
         setPredictions((prev) => ({ ...prev, [assetId]: outcome }));
 

@@ -12,6 +12,7 @@
  *   7) عدم تعادل دفتر سفارشات + دیوار خرید/فروش (±۲٪)
  *   8) هم‌جهتی CVD
  *   9) دروازهٔ ستاپ شلوغ (امتیاز هم‌پوشانی ≥ ۷۰ → WAIT — کالیبراسیون معکوس v2.8.0)
+ *   10) مدار دقت (v2.15.0): کالیبراسیون عدد اعلامی + جریمهٔ شکاف + ترمز بردِ زیر سکه‌انداز
  *
  *   v2.8.0 — کالیبراسیون داده‌محور با پروب ۲۱۵۰ سیگنال خام در دو پنجرهٔ تاریخی:
  *   MTF (EMA50/200 در 15m/1h) و ADX از زنجیرهٔ بلوک حذف شدند و به «یادداشت» تبدیل شدند،
@@ -28,6 +29,7 @@
  */
 
 import { runQuantEngine } from './quantEngine';
+import { applyAccuracyCircuit, type AccuracyContext } from './accuracy';
 import {
   ADX_DEAD_THRESHOLD,
   atrGateVerdict,
@@ -86,6 +88,8 @@ export interface DecisionContext {
   news?: NewsEvent[];
   layerStats?: LayerStatsMap;
   breakerOverride?: BreakerState;
+  /** v2.15.0 — مدار دقت: Walk-Forward همان دارایی + بردِ زندهٔ اخیر (null = بدون مداخله) */
+  accuracy?: AccuracyContext | null;
   nowMs?: number;
 }
 
@@ -228,13 +232,26 @@ export function runDecision(
   // وزن پویا + رأی تایم‌فریم‌ها − جریمهٔ خبر، روی امتیاز اطمینان موتور
   const dyn = dynamicWeightAdjustment(base.layers, ctx.layerStats ?? {}, candidateDir);
   notes.push(...dyn.notes);
-  const adjustedConfidence = Math.max(
+  const preAccConfidence = Math.max(
     50,
     Math.min(
       92,
       base.confidence + dyn.bonus + timerVote.bonus - newsImpact.penalty
     )
   );
+
+  // v2.15.0 — مدار دقت: عدد اعلامی به بردِ واقعی (Walk-Forward + زنده) گره می‌خورد؛
+  // شکاف بزرگ → عدد کالیبره + جریمهٔ آستانه؛ بردِ اثبات‌شدهٔ زیر سکه‌انداز → ترمز سخت
+  const acc = applyAccuracyCircuit(
+    preAccConfidence,
+    ctx.accuracy ?? null,
+    base.thresholdInfo?.effectiveThreshold ?? 70
+  );
+  const adjustedConfidence = acc.calibratedConfidence;
+  if (acc.blockReason) {
+    pushBlock(blocks, acc.blockReason);
+  }
+  notes.push(...acc.notes);
 
   // 8) عدم تعادل دفتر سفارشات
   if (ctx.depth?.available && base.direction !== 'WAIT') {

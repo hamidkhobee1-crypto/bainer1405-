@@ -875,16 +875,18 @@ const worker: Handler = {
       return json({
         ok: true,
         service: 'quant-oracle',
-        version: '2.14.0',
+        version: '2.15.0',
         db: db.available,
         // v2.9.0 - kalibrasyon-e dawr-e dovom: layeh 3->2 · conf 68->65 · flat-magnet & ob-os-unconfirmed -> yaddasht
         // v2.10.0 - namayesh-e pishbini rooye chart TradingView (overlay + HUD daghigh-e motor)
         // v2.11.0 - takmil-e pishbini rooye TV: khat-e vorud/hadaf + candl-e shabah + HUD radif 2 + banner-e tab-e kohne
         // v2.12.0 - panjereh-e shabih-saz-e kandel ba maghyas-e dakheli-e mostaghel rooye chart TV (jaygozin-e masir-e taqribi-e gomrah-konande)
+        // v2.15.0 - dour-e daghat: kalibrasiun-e adad-e elami be bord-e vaghei + torom-e sekt-e zir-e seke-andaz
         gates: [
           'circuit-breaker', 'news-blocker', 'news-impact', 'btc-shock',
           'timer-direction', 'choppiness', 'wick-body', 'atr-gate', 'crowded-setup-70',
           'order-book-imbalance', 'cvd', 'dynamic-weights', 'backtest-winrate', 'walk-forward',
+          'accuracy-circuit',
         ],
       });
     }
