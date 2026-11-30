@@ -6,7 +6,7 @@
  * پوشش:
  *  ۱) cancelPendingPush — صف upsert پس از پاک‌سازی خالی می‌ماند و هیچ fetchی زده نمی‌شود
  *  ۲) queuePushSignals بدون cancel — بعد از debounce یک POST می‌زند
- *  ۳) clearServerSignals — DELETE با هدر گارد X-Confirm: bainer-clear-history (fetch شبیه‌سازی‌شده؛ بدون شبکه)
+ *  ۳) clearServerSignals — DELETE با توکن مدیریتی X-Admin-Token (fetch شبیه‌سازی‌شده؛ بدون شبکه)
  *  ۴) getHistoryClearedAt — در محیط بدون localStorage → 0 (شکست نرم)
  *  ۵) mergeRecords — ادغام بر اساس id و چربیدن تسویه‌شدهٔ سرور بر PENDING محلی
  */
@@ -73,23 +73,23 @@ async function main() {
   await new Promise((r) => setTimeout(r, 3000));
   check('queue بدون cancel → دقیقاً یک POST', fetchCalls === 1);
 
-  // ── ۴) clearServerSignals — DELETE + هدر گارد (بدون تماس واقعی) ──
+  // ── ۴) clearServerSignals — DELETE + هدر مدیریتی (بدون تماس واقعی) ──
   let deleteMethod = '';
   let guardHeader = '';
   globalThis.fetch = (async (_url, init) => {
     const i = (init ?? {}) as RequestInit;
     deleteMethod = String(i.method ?? 'GET');
-    guardHeader = String((i.headers as Record<string, string>)?.['X-Confirm'] ?? '');
+    guardHeader = String((i.headers as Record<string, string>)?.['X-Admin-Token'] ?? '');
     return new Response(JSON.stringify({ available: true, cleared: 10 }), { status: 200 });
   }) as typeof fetch;
-  const ok = await clearServerSignals();
+  const ok = await clearServerSignals('test-admin-token');
   check('clearServerSignals → true', ok === true);
   check('متد DELETE', deleteMethod === 'DELETE');
-  check('هدر گارد X-Confirm=bainer-clear-history', guardHeader === 'bainer-clear-history');
+  check('هدر مدیریتی X-Admin-Token', guardHeader === 'test-admin-token');
 
-  // ── ۵) شکست شبکه → false ولی نشانگر ثبت می‌شود (شکست نرم) ──
+  // ── ۵) شکست شبکه → false و نشانگر پاک‌سازی ثبت نمی‌شود ──
   globalThis.fetch = (async () => { throw new Error('offline'); }) as typeof fetch;
-  const nok = await clearServerSignals();
+  const nok = await clearServerSignals('test-admin-token');
   check('clearServerSignals در شکست شبکه → false', nok === false);
   globalThis.fetch = originalFetch;
 

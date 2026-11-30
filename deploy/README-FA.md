@@ -37,3 +37,25 @@ wrangler secret put TURSO_AUTH_TOKEN     # JWT با محدوده rw
 
 قاعدهٔ امنیتی: توکن‌ها فقط در GitHub Secrets / `wrangler secret put` / `.dev.vars`
 (داخل `.gitignore`)؛ هرگز در کد کامیت‌شده.
+
+
+## امنیت پاک‌سازی تاریخچه در نسخه 3.0.0
+
+برای فعال‌کردن پاک‌سازی تاریخچهٔ مشترک، یک توکن قوی و محرمانه تنظیم کنید:
+
+```bash
+wrangler secret put SIGNALS_ADMIN_TOKEN
+```
+
+هنگام پاک‌سازی از داخل برنامه، همین توکن درخواست می‌شود. توکن را در Git، فایل‌های `.env` عمومی یا کد مرورگر ذخیره نکنید. بدون این secret، endpoint حذف تاریخچه عمداً غیرفعال است.
+
+
+### مهاجرت دیتابیس برای نسخه 3.0.0
+
+اگر جدول `signal_records` از قبل ساخته شده است، پیش از انتشار Worker این مهاجرت را یک‌بار اجرا کنید تا تایم‌فریم رکوردها حفظ شود:
+
+```bash
+turso db shell bainri-apshn-koi-2 < deploy/turso/migrations/003_add_signal_timeframe.sql
+```
+
+رکوردهای قدیمی به‌صورت پیش‌فرض `5m` در نظر گرفته می‌شوند. برای دیتابیس تازه، `deploy/turso/schema.sql` از ابتدا ستون `tf` را ایجاد می‌کند.

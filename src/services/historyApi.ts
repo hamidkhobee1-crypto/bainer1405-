@@ -4,7 +4,7 @@
  * شکستِ نرم: در نبودِ Worker/دیتابیس، اپ فقط با localStorage کار می‌کند.
  */
 
-import type { SignalRecord } from '../types/trading';
+import type { SignalPeriod, SignalRecord } from '../types/trading';
 import { reconcileSettledRecord } from '../engine/settlement';
 
 const PUSH_DEBOUNCE_MS = 2500;
@@ -43,6 +43,7 @@ function toWire(r: SignalRecord) {
     settle_source: r.settleSource ?? null,
     settle_quality: r.settleQuality ?? null,
     decimals: r.decimals,
+    tf: r.tf ?? '5m',
     reasons: JSON.stringify(r.reasons ?? []),
   };
 }
@@ -72,6 +73,7 @@ function fromWire(row: Record<string, unknown>): SignalRecord | null {
         ? (row.settle_quality as SignalRecord['settleQuality'])
         : undefined,
       decimals: Number(row.decimals ?? 2),
+      tf: (row.tf === '15m' ? '15m' : '5m') as SignalPeriod,
       reasons: Array.isArray(parsedReasons) ? parsedReasons.map(String) : [],
     });
   } catch {
@@ -116,24 +118,28 @@ export function getHistoryClearedAt(): number {
 /** v2.9.0 — پاک‌سازی ماندگار: DELETE گارددار روی سرور + ثبت نشانگر محلی
  *  حتی در شکست شبکه، نشانگر ثبت می‌شود (قصد کاربر ماندگار است؛ رکوردهای کهن
  *  در hydrate بعدی فیلتر می‌شوند — شکست نرم) */
-export async function clearServerSignals(): Promise<boolean> {
+export async function clearServerSignals(adminToken: string): Promise<boolean> {
+  let cleared = false;
   try {
     const res = await fetch('/api/signals', {
       method: 'DELETE',
-      headers: { 'X-Confirm': 'bainer-clear-history' },
+      headers: { 'X-Admin-Token': adminToken },
       signal: AbortSignal.timeout(10000),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     lastStatus = { available: true };
+    cleared = true;
     return true;
   } catch (e) {
     lastStatus = { available: false, lastError: (e as Error).message };
     return false;
   } finally {
-    try {
-      localStorage.setItem(HISTORY_CLEARED_AT_KEY, String(Date.now()));
-    } catch {
-      // Ignore storage quota errors
+    if (cleared) {
+      try {
+        localStorage.setItem(HISTORY_CLEARED_AT_KEY, String(Date.now()));
+      } catch {
+        // Ignore storage quota errors
+      }
     }
   }
 }

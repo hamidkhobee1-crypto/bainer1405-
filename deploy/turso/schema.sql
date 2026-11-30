@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS signal_records (
   settle_source    TEXT,                      -- منبع دادهٔ تسویه
   settle_quality   TEXT CHECK (settle_quality IN ('exact', 'approximate')),
   decimals         INTEGER NOT NULL DEFAULT 2,
+  tf               TEXT NOT NULL DEFAULT '5m' CHECK (tf IN ('5m', '15m')),
   reasons          TEXT,                      -- JSON آرایه دلایل موتور
   created_at       INTEGER NOT NULL DEFAULT (unixepoch() * 1000)
 );

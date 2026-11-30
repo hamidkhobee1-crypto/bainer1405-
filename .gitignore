@@ -1,17 +1,20 @@
-# dependencies
+# dependencies و خروجی‌ها
 node_modules/
-
-# build output
 dist/
+server.js
 
-# secrets — هرگز کامیت نشوند
+# محرمانه‌ها — هرگز commit نشوند
 .env
 .env.*
 !.env.example
 .dev.vars
-.dev.vars.*
+*.pem
+*.key
 
-# logs / misc
+# فیکسچرهای واکشی‌شدهٔ محلی (بازتولید با scripts/fetch_fixtures.ts)
+tests/fixtures/*.json
+!tests/fixtures/manifest.json
+
+# لاگ و فایل‌های سیستم
 *.log
 .DS_Store
-*.local

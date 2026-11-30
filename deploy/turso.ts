@@ -9,6 +9,10 @@
 export interface Env {
   TURSO_DATABASE_URL?: string;
   TURSO_AUTH_TOKEN?: string;
+  /** Required to clear shared signal history; configure as a Cloudflare secret. */
+  SIGNALS_ADMIN_TOKEN?: string;
+  /** v4.0.0 — کلید منبع FX معتبر (TwelveData) برای EURUSD؛ نبود آن = توقف سیگنال رسمی EURUSD */
+  TWELVEDATA_API_KEY?: string;
 }
 
 export type LibSqlValue = number | string | null;

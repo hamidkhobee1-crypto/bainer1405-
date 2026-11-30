@@ -92,6 +92,8 @@ export type MarketDataSource =
   | 'bybit'
   | 'yahoo_fx'
   | 'cryptocompare'
+  /** v4.0.0 — منبع FX معتبر (مثلاً TwelveData با secret سمت worker) — مرجع رسمی EURUSD */
+  | 'fx_provider'
   | 'synthetic';
 
 export interface MarketFeedResult {
@@ -191,4 +193,23 @@ export interface SignalRecord {
   settleQuality?: SettleQuality;
   /** پریود سیگنال (v2.5.0) — ناموجود = ۵m برای سازگاری با رکوردهای قدیمی */
   tf?: SignalPeriod;
+  // ---- v4.0.0 — الزامات §15 مأموریت (همه اختیاری برای سازگاری رکوردهای قدیمی) ----
+  /** منبع دادهٔ ورود سیگنال */
+  entrySource?: string;
+  /** نسخهٔ استراتژی صادرکننده (مثل quant-oracle-v4.0.0) */
+  strategyVersion?: string;
+  /** نسخهٔ موتور تصمیم */
+  decisionVersion?: string;
+  /** نسخهٔ جدول وزن‌ها */
+  weightsVersion?: string;
+  /** نسخهٔ مدل کالیبراسیون */
+  modelVersion?: string;
+  /** احتمال کالیبره‌شدهٔ موفقیت (0..100) — فقط با کالیبراسیون معنادار است */
+  calibratedProbability?: number;
+  /** رژیم بازار در لحظهٔ صدور */
+  marketRegime?: string;
+  /** ردهٔ نهایی تصمیم v4 */
+  finalTier?: 'STRONG_CALL' | 'CALL' | 'WAIT' | 'PUT' | 'STRONG_PUT' | 'BLOCKED';
+  /** کیفیت داده در لحظهٔ صدور */
+  dataQualityScore?: number;
 }

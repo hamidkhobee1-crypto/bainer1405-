@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker — پورت API سرور (server.ts) برای Workers + Assets — v2.8.0
+ * Cloudflare Worker — پورت API سرور (server.ts) برای Workers + Assets — v3.0.0
  *
  * مسیرها:
  *   GET  /api/health                       سلامت + نسخه (+ Turso available)
@@ -17,6 +17,11 @@
 
 import { createTursoClient, type Env } from './turso';
 import { NEWS_SOURCES, normalizeFfEvents, highImpactEvents, type WireEvent } from './newsfeed';
+import { APP_VERSION } from '../src/version';
+import { fitCalibration, type CalibrationModel, type CalibrationSample } from '../src/engine/calibration';
+import { computeMonitoring } from '../src/engine/monitoring';
+import { runWalkForwardBacktest } from '../src/engine/walkforward';
+import { judgeSignal } from '../src/engine/settlement';
 
 interface ExecutionContext {
   waitUntil(promise: Promise<unknown>): void;
@@ -122,11 +127,76 @@ function json(data: unknown, status = 200): Response {
 const CORS_HEADERS: Record<string, string> = {
   'access-control-allow-origin': '*',
   'access-control-allow-methods': 'GET,POST,DELETE,OPTIONS',
-  'access-control-allow-headers': 'Content-Type, X-Confirm',
+  'access-control-allow-headers': 'Content-Type, X-Admin-Token',
 };
 
-function preflight(): Response {
-  return new Response(null, { status: 204, headers: CORS_HEADERS });
+// ---------------------------------------------------------------------------
+// v4.0.0 — امنیت §16: allowlist مبدأ برای متدهای تغییردهنده + rate limit + ممیزی
+// ---------------------------------------------------------------------------
+const CANONICAL_ORIGIN = 'https://bainri-apshn-koi-2.hamid-khobee1.workers.dev';
+
+export function originAllowed(request: Request): boolean {
+  const origin = request.headers.get('origin');
+  if (!origin) return true; // کلاینت غیرمرورگری — با rate limit کنترل می‌شود
+  const host = new URL(request.url).origin;
+  return origin === host || origin === CANONICAL_ORIGIN;
+}
+
+function corsFor(request: Request): Record<string, string> {
+  const origin = request.headers.get('origin');
+  const allow = origin && originAllowed(request) ? origin : CANONICAL_ORIGIN;
+  return {
+    'access-control-allow-origin': allow,
+    'access-control-allow-methods': 'GET,POST,DELETE,OPTIONS',
+    'access-control-allow-headers': 'Content-Type, X-Admin-Token',
+    'vary': 'Origin',
+  };
+}
+
+function preflight(request: Request): Response {
+  return new Response(null, { status: 204, headers: corsFor(request) });
+}
+
+/** json با CORS مبتنی بر مبدأ درخواست */
+function jsonCors(data: unknown, status: number, request: Request): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      ...corsFor(request),
+      'cache-control': 'no-store',
+    },
+  });
+}
+
+/** توکن‌باکت سادهٔ per-IP — پنجرهٔ ثابت ۶۰ ثانیه (per isolate؛ لایهٔ اول ضد سوءاستفاده) */
+const rateBuckets = new Map<string, { windowStart: number; count: number }>();
+export function rateLimit(request: Request, key: string, limitPerMinute: number): boolean {
+  const ip = request.headers.get('cf-connecting-ip') ?? 'unknown';
+  const k = `${key}:${ip}`;
+  const now = Date.now();
+  const b = rateBuckets.get(k);
+  if (!b || now - b.windowStart >= 60_000) {
+    rateBuckets.set(k, { windowStart: now, count: 1 });
+    if (rateBuckets.size > 5000) rateBuckets.clear();
+    return true;
+  }
+  b.count += 1;
+  return b.count <= limitPerMinute;
+}
+
+/** ثبت رویداد ممیزی (append-only) — شکستش هرگز مسیر اصلی را نمی‌شکند */
+async function auditLog(env: Env, actor: string, action: string, detail: string, ip?: string): Promise<void> {
+  try {
+    const db = createTursoClient(env);
+    if (!db.available) return;
+    await db.execute(
+      'INSERT INTO system_audit_logs (at, actor, action, detail, ip) VALUES (?, ?, ?, ?, ?)',
+      [Date.now(), actor, action, detail.slice(0, 1000), ip ?? null]
+    );
+  } catch {
+    // جدول ممکن است هنوز مهاجرت نشده باشد — تشخیصی در /api/diagnostics دیده می‌شود
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -554,9 +624,56 @@ async function fetchNewsCalendar(env: Env, ctx?: ExecutionContext): Promise<News
 }
 
 // ---------------------------------------------------------------------------
+// v4.0.0 — منبع FX معتبر برای EURUSD (§8 مأموریت: دادهٔ Binance مرجع رسمی EURUSD نیست)
+// TwelveData REST — کلید فقط به‌صورت Cloudflare secret (TWELVEDATA_API_KEY).
+// نبود کلید = پاسخ صادقانهٔ unavailable؛ هیچ دادهٔ ساختگی تولید نمی‌شود.
+// ---------------------------------------------------------------------------
+function parseFxTime(dt: string): number {
+  // "2026-11-30 20:05:00" به UTC ms
+  const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(dt);
+  if (!m) return NaN;
+  return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6] ?? 0));
+}
+
+async function fetchFxKlines(env: Env, tf: keyof typeof TF_MAP): Promise<Candle[]> {
+  const key = env.TWELVEDATA_API_KEY;
+  if (!key) throw new Error('FX source not configured (TWELVEDATA_API_KEY)');
+  if (tf !== '1m' && tf !== '5m' && tf !== '15m' && tf !== '1h') throw new Error('unsupported FX timeframe');
+  const interval = tf === '1m' ? '1min' : tf === '5m' ? '5min' : tf === '15m' ? '15min' : '1h';
+  const url = `https://api.twelvedata.com/time_series?symbol=EUR/USD&interval=${interval}&outputsize=220&apikey=${encodeURIComponent(key)}`;
+  const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+  if (!res.ok) throw new Error(`FX HTTP ${res.status}`);
+  const payload = (await res.json()) as {
+    status?: string;
+    message?: string;
+    values?: Array<{ datetime: string; open: string; high: string; low: string; close: string }>;
+  };
+  if (payload.status === 'error' || !Array.isArray(payload.values) || payload.values.length < 30) {
+    throw new Error(payload.message ?? 'FX payload invalid');
+  }
+  // TwelveData: جدیدترین اول → صعودی
+  const rows = payload.values
+    .map((v) => ({
+      time: parseFxTime(v.datetime),
+      open: Number(v.open),
+      high: Number(v.high),
+      low: Number(v.low),
+      close: Number(v.close),
+      volume: 0, // FX spot حجم متمرکز ندارد؛ لایه‌های حجم fail-open می‌مانند
+    }))
+    .filter((c) => Number.isFinite(c.time) && c.open > 0 && c.close > 0)
+    .sort((a, b) => a.time - b.time);
+  return rows;
+}
+
+function isFxAsset(assetId: string): boolean {
+  return assetId === 'EURUSD';
+}
+
+// ---------------------------------------------------------------------------
 // Turso — تاریخچهٔ سروری
 // ---------------------------------------------------------------------------
-interface SignalWire {
+export interface SignalWire {
   id: string;
   issued_at: number;
   candle_open_time: number;
@@ -572,6 +689,7 @@ interface SignalWire {
   settle_source: string | null;
   settle_quality: 'exact' | 'approximate' | null;
   decimals: number;
+  tf: '5m' | '15m';
   reasons: string | null;
 }
 
@@ -579,12 +697,21 @@ function signalWireGuard(r: unknown): SignalWire | null {
   const x = r as Partial<SignalWire>;
   if (
     typeof x?.id !== 'string' ||
+    x.id.length < 6 || x.id.length > 160 ||
     !Number.isFinite(x.issued_at) ||
     !Number.isFinite(x.candle_open_time) ||
     !Number.isFinite(x.candle_close_time) ||
     typeof x.asset_id !== 'string' ||
     (x.direction !== 'CALL' && x.direction !== 'PUT') ||
     !Number.isFinite(x.entry_price) ||
+    (x.entry_price as number) <= 0 ||
+    !Number.isFinite(x.confidence) || (x.confidence as number) < 50 || (x.confidence as number) > 100 ||
+    (x.candle_close_time! <= x.candle_open_time!) ||
+    Math.abs((x.candle_open_time! % 300000)) > 30000 ||
+    x.candle_close_time! - x.candle_open_time! !== (x.tf === '15m' ? 900000 : 300000) ||
+    !Object.prototype.hasOwnProperty.call(BINANCE_SYMBOLS, x.asset_id) ||
+    !Number.isFinite(x.decimals) || (x.decimals as number) < 0 || (x.decimals as number) > 10 ||
+    (x.status !== 'PENDING' && (!Number.isFinite(x.close_price) || (x.close_price as number) <= 0)) ||
     !['PENDING', 'WIN', 'LOSS', 'TIE'].includes(String(x.status))
   ) {
     return null;
@@ -605,6 +732,7 @@ function signalWireGuard(r: unknown): SignalWire | null {
     settle_source: typeof x.settle_source === 'string' ? x.settle_source : null,
     settle_quality: x.settle_quality === 'exact' || x.settle_quality === 'approximate' ? x.settle_quality : null,
     decimals: Number.isFinite(x.decimals) ? Math.round(x.decimals!) : 2,
+    tf: x.tf === '15m' ? '15m' : '5m',
     reasons: typeof x.reasons === 'string' ? x.reasons.slice(0, 2000) : null,
   };
 }
@@ -643,7 +771,7 @@ async function getSignals(env: Env, limit: number): Promise<Response> {
     const result = await db.execute(
       `SELECT id, issued_at, candle_open_time, candle_close_time, asset_id, asset_label,
               direction, confidence, entry_price, entry_quote, close_price, status,
-              settle_source, settle_quality, decimals, reasons
+              settle_source, settle_quality, decimals, tf, reasons
        FROM signal_records
        ORDER BY issued_at DESC
        LIMIT ${safeLimit}`
@@ -654,7 +782,20 @@ async function getSignals(env: Env, limit: number): Promise<Response> {
   }
 }
 
-async function postSignals(env: Env, request: Request): Promise<Response> {
+/** v4.0.0 — قابل تست: سازگاری ادعای وضعیت تسویه با داوری سرور (ضد دست‌کاری §16) */
+export function judgeWireConsistency(r: SignalWire): { ok: boolean; reason?: string } {
+  if (r.status === 'PENDING' || r.close_price === null) return { ok: true };
+  const verdict = judgeSignal(r.direction, r.entry_price, r.close_price, r.decimals);
+  if (verdict.status !== r.status) {
+    return { ok: false, reason: `وضعیت ادعایی ${r.status} با داوری سرور (${verdict.status}) ناسازگار است` };
+  }
+  if (verdict.entryPrice !== r.entry_price || verdict.closePrice !== r.close_price) {
+    return { ok: false, reason: 'اعداد ورود/تسویه با رُند نمایش‌سازگار هم‌خوان نیست' };
+  }
+  return { ok: true };
+}
+
+async function postSignals(env: Env, request: Request, ctx?: ExecutionContext): Promise<Response> {
   const db = createTursoClient(env);
   if (!db.available) {
     return json({ available: false, note: 'Turso secrets not configured' }, 503);
@@ -667,34 +808,58 @@ async function postSignals(env: Env, request: Request): Promise<Response> {
       .slice(0, 100);
     if (wires.length === 0) return json({ available: true, saved: 0 });
 
-    const stmts = wires.map((r) => ({
-      sql: `INSERT OR REPLACE INTO signal_records
+    // v4.0.0 — §16 ضد دست‌کاری: ادعای وضعیت تسویه‌شده باید با داوری سمت سرور سازگار باشد.
+    // رکوردهای ناسازگار رد می‌شوند و در گزارش + ممیزی ثبت می‌شوند؛ رکوردهای معتبر ذخیره می‌شوند.
+    const rejected: Array<{ id: string; reason: string }> = [];
+    const accepted: SignalWire[] = [];
+    for (const r of wires) {
+      const consistency = judgeWireConsistency(r);
+      if (!consistency.ok) {
+        rejected.push({ id: r.id, reason: consistency.reason ?? 'ناسازگار با داوری سرور' });
+        continue;
+      }
+      accepted.push(r);
+    }
+    if (rejected.length > 0) {
+      ctx?.waitUntil?.(auditLog(env, 'signal-write-guard', 'tamper-rejected', JSON.stringify(rejected)));
+    }
+    if (accepted.length === 0) {
+      return json({ available: true, saved: 0, rejected }, 200);
+    }
+
+    const stmts = accepted.map((r) => ({
+      sql: `INSERT INTO signal_records
             (id, issued_at, candle_open_time, candle_close_time, asset_id, asset_label,
              direction, confidence, entry_price, entry_quote, close_price, status,
-             settle_source, settle_quality, decimals, reasons)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             settle_source, settle_quality, decimals, tf, reasons)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+              entry_price = excluded.entry_price, entry_quote = excluded.entry_quote,
+              close_price = excluded.close_price, status = excluded.status,
+              settle_source = excluded.settle_source, settle_quality = excluded.settle_quality,
+              decimals = excluded.decimals, tf = excluded.tf, reasons = excluded.reasons
+            WHERE signal_records.status = 'PENDING'`,
       args: [
         r.id, r.issued_at, r.candle_open_time, r.candle_close_time,
         r.asset_id, r.asset_label, r.direction, r.confidence, r.entry_price,
         r.entry_quote, r.close_price, r.status, r.settle_source, r.settle_quality,
-        r.decimals, r.reasons,
+        r.decimals, r.tf, r.reasons,
       ],
     }));
     await db.batch(stmts);
-    return json({ available: true, saved: wires.length });
+    return json({ available: true, saved: accepted.length, rejected: rejected.length > 0 ? rejected : undefined });
   } catch (e) {
     return json({ available: false, error: (e as Error).message }, 503);
   }
 }
 
 /** v2.9.0 — پاک‌سازی ماندگار تاریخچه (درخواست کاربر: «چرا تاریخچه را پاک می‌کنم باز برمی‌گردد»)
- *  DELETE /api/signals با هدر تأیید X-Confirm — جدول signal_records را کامل خالی می‌کند.
- *  کلاینت پس از پاک‌سازی نشانگر clearedAt را ذخیره می‌کند تا hydrateِ در پرواز،
- *  رکوردهای کهن را برنگرداند. گارد هدر کلیدِ مردگی است، احراز هویت نیست —
- *  دادهٔ این جدول از اساس کلاینت‌محور و عمومی است (noQA در worklog). */
+ *  DELETE /api/signals فقط با Cloudflare secret به نام SIGNALS_ADMIN_TOKEN مجاز است.
+ *  از هدر ثابت و قابل حدس به‌عنوان احراز هویت استفاده نمی‌شود. */
 async function clearSignals(env: Env, request: Request): Promise<Response> {
-  if (request.headers.get('x-confirm') !== 'bainer-clear-history') {
-    return json({ available: false, error: 'Missing X-Confirm guard' }, 400);
+  const adminToken = env.SIGNALS_ADMIN_TOKEN;
+  if (!adminToken || request.headers.get('x-admin-token') !== adminToken) {
+    return json({ available: false, error: 'Admin authorization required' }, 401);
   }
   const db = createTursoClient(env);
   if (!db.available) return json({ available: false, error: 'Turso secrets not configured' }, 503);
@@ -736,18 +901,96 @@ async function getStats(env: Env): Promise<Response> {
 }
 
 // ---------------------------------------------------------------------------
+// v4.0.0 — APIهای تحلیلی: diagnostics · calibration · monitoring · backtest · schema
+// ---------------------------------------------------------------------------
+interface MigrationsBody { statements: string[] }
+
+const MIGRATION_004_STATEMENTS: string[] = [
+  `ALTER TABLE signal_records ADD COLUMN entry_source TEXT`,
+  `ALTER TABLE signal_records ADD COLUMN strategy_version TEXT`,
+  `ALTER TABLE signal_records ADD COLUMN decision_version TEXT`,
+  `ALTER TABLE signal_records ADD COLUMN weights_version TEXT`,
+  `ALTER TABLE signal_records ADD COLUMN model_version TEXT`,
+  `ALTER TABLE signal_records ADD COLUMN calibrated_probability REAL`,
+  `ALTER TABLE signal_records ADD COLUMN market_regime TEXT`,
+  `ALTER TABLE signal_records ADD COLUMN final_tier TEXT`,
+  `ALTER TABLE signal_records ADD COLUMN data_quality_score INTEGER`,
+  `CREATE TABLE IF NOT EXISTS signal_evaluations (id TEXT PRIMARY KEY, signal_id TEXT NOT NULL, evaluated_at INTEGER NOT NULL, stages TEXT, call_score REAL, put_score REAL, final_tier TEXT, model_version TEXT, created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000))`,
+  `CREATE INDEX IF NOT EXISTS idx_signal_evaluations_signal ON signal_evaluations (signal_id)`,
+  `CREATE TABLE IF NOT EXISTS candle_data (asset_id TEXT NOT NULL, tf TEXT NOT NULL, open_time INTEGER NOT NULL, open REAL NOT NULL, high REAL NOT NULL, low REAL NOT NULL, close REAL NOT NULL, volume REAL NOT NULL, source TEXT, received_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000), PRIMARY KEY (asset_id, tf, open_time))`,
+  `CREATE TABLE IF NOT EXISTS market_snapshots (id TEXT PRIMARY KEY, asset_id TEXT NOT NULL, tf TEXT NOT NULL, regime TEXT, metrics TEXT, taken_at INTEGER NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS idx_market_snapshots_asset ON market_snapshots (asset_id, taken_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS strategy_versions (id TEXT PRIMARY KEY, strategy_id TEXT NOT NULL, version TEXT NOT NULL, weights_version TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('champion', 'challenger', 'retired')), activated_at INTEGER NOT NULL, notes TEXT, created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000))`,
+  `CREATE TABLE IF NOT EXISTS backtest_runs (id TEXT PRIMARY KEY, asset_id TEXT NOT NULL, tf TEXT NOT NULL, mode TEXT NOT NULL, params TEXT, result TEXT, created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000))`,
+  `CREATE INDEX IF NOT EXISTS idx_backtest_runs_asset ON backtest_runs (asset_id, created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS calibration_models (id TEXT PRIMARY KEY, model TEXT NOT NULL, method TEXT NOT NULL, n_train INTEGER NOT NULL, n_holdout INTEGER NOT NULL, brier REAL, log_loss REAL, ece10 REAL, created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000))`,
+  `CREATE TABLE IF NOT EXISTS performance_metrics (id TEXT PRIMARY KEY, computed_at INTEGER NOT NULL, window TEXT NOT NULL, win_rate REAL, ci_low REAL, ci_high REAL, payload TEXT, created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000))`,
+  `CREATE TABLE IF NOT EXISTS data_quality_events (id TEXT PRIMARY KEY, asset_id TEXT NOT NULL, tf TEXT NOT NULL, source TEXT NOT NULL, status TEXT NOT NULL, quality_score INTEGER, issues TEXT, checked_at INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS system_audit_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, detail TEXT, ip TEXT)`,
+  `CREATE INDEX IF NOT EXISTS idx_audit_at ON system_audit_logs (at DESC)`,
+  `CREATE VIEW IF NOT EXISTS signals AS SELECT * FROM signal_records`,
+];
+
+async function runSchemaMigrations(env: Env): Promise<{ applied: string[]; skipped: string[] }> {
+  const applied: string[] = [];
+  const skipped: string[] = [];
+  const db = createTursoClient(env);
+  if (!db.available) throw new Error('Turso secrets not configured');
+  for (const sql of MIGRATION_004_STATEMENTS) {
+    try {
+      await db.execute(sql);
+      applied.push(sql.slice(0, 60));
+    } catch (e) {
+      const msg = (e as Error).message;
+      if (/duplicate|already exists/i.test(msg)) skipped.push(sql.slice(0, 60));
+      else throw new Error(`${sql.slice(0, 60)} → ${msg}`);
+    }
+  }
+  return { applied, skipped };
+}
+
+async function getLatestCalibration(env: Env): Promise<CalibrationModel | null> {
+  try {
+    const db = createTursoClient(env);
+    if (!db.available) return null;
+    const r = await db.execute('SELECT model FROM calibration_models ORDER BY created_at DESC LIMIT 1');
+    const row = r.rows[0];
+    if (!row) return null;
+    return JSON.parse(String(row.model)) as CalibrationModel;
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Router
 // ---------------------------------------------------------------------------
 const worker: Handler = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
 
-    if (request.method === 'OPTIONS') return preflight();
+    if (request.method === 'OPTIONS') return preflight(request);
 
     if (url.pathname.startsWith('/api/klines/')) {
       const assetId = decodeURIComponent(url.pathname.slice('/api/klines/'.length));
       const tfParam = url.searchParams.get('tf') ?? '5m';
       const tf = (tfParam in TF_MAP ? tfParam : '5m') as keyof typeof TF_MAP;
+      // v4.0.0 — §8: EURUSD فقط از منبع FX معتبر؛ بدون کلید → پاسخ صادقانه (بدون دادهٔ ساختگی)
+      if (isFxAsset(assetId)) {
+        try {
+          const candles = await fetchFxKlines(env, tf);
+          return json({ candles, source: 'fx_provider', tf, fetchedAt: Date.now(), fx: true });
+        } catch (fxErr) {
+          return json(
+            {
+              available: false,
+              error: 'FX source unavailable — official EURUSD signals are blocked (no synthetic fallback)',
+              diag: url.searchParams.get('debug') === '1' ? (fxErr as Error).message : undefined,
+            },
+            503
+          );
+        }
+      }
       const symbol = BINANCE_SYMBOLS[assetId];
       if (!symbol) return json({ error: 'Unknown assetId' }, 400);
       const instId = symbol.replace(/USDT$/, '') + '-USDT';
@@ -859,15 +1102,186 @@ const worker: Handler = {
     }
 
     if (url.pathname === '/api/signals' && request.method === 'POST') {
-      return postSignals(env, request);
+      if (!originAllowed(request)) return jsonCors({ available: false, error: 'Origin not allowed' }, 403, request);
+      if (!rateLimit(request, 'signals-post', 30)) return jsonCors({ available: false, error: 'Rate limit exceeded' }, 429, request);
+      return postSignals(env, request, ctx);
     }
 
     if (url.pathname === '/api/signals' && request.method === 'DELETE') {
-      return clearSignals(env, request);
+      const adminToken = env.SIGNALS_ADMIN_TOKEN;
+      const tokenOk = adminToken && request.headers.get('x-admin-token') === adminToken;
+      if (!tokenOk) {
+        ctx.waitUntil(auditLog(env, 'anonymous', 'signals-delete-denied', 'بدون توکن مدیریتی', request.headers.get('cf-connecting-ip') ?? undefined));
+        return json({ available: false, error: 'Admin authorization required' }, 401);
+      }
+      if (!rateLimit(request, 'signals-delete', 3)) return jsonCors({ available: false, error: 'Rate limit exceeded' }, 429, request);
+      const result = await clearSignals(env, request);
+      ctx.waitUntil(auditLog(env, 'admin', 'signals-delete', 'تاریخچه پاک شد', request.headers.get('cf-connecting-ip') ?? undefined));
+      return result;
     }
 
     if (url.pathname === '/api/stats') {
       return getStats(env);
+    }
+
+    // ---- v4.0.0 — APIهای تحلیلی (§14 مأموریت: همه از داده/محاسبهٔ واقعی؛ عدد ساختگی ممنوع) ----
+
+    if (url.pathname === '/api/diagnostics') {
+      const probeAsset = url.searchParams.get('asset') ?? 'BTCUSDT';
+      const symbol = BINANCE_SYMBOLS[probeAsset] ?? 'BTCUSDT';
+      const instId = symbol.replace(/USDT$/, '') + '-USDT';
+      const t0 = Date.now();
+      let klinesSource: string | null = null;
+      let klinesMs: number | null = null;
+      let klinesCount: number | null = null;
+      let klinesError: string | null = null;
+      try {
+        const r = await fetchKlinesChain(symbol, instId, '5m');
+        klinesSource = r.source;
+        klinesCount = r.candles.length;
+        klinesMs = Date.now() - t0;
+      } catch (e) {
+        klinesError = (e as Error).message;
+      }
+      let fxAvailable = false;
+      let fxError: string | null = null;
+      try {
+        const fx = await fetchFxKlines(env, '5m');
+        fxAvailable = fx.length >= 30;
+        if (!fxAvailable) fxError = 'short fx payload';
+      } catch (e) {
+        fxError = (e as Error).message;
+      }
+      let newsCount: number | null = null;
+      try {
+        newsCount = (await fetchNewsCalendar(env, ctx)).length;
+      } catch { newsCount = null; }
+      const db = createTursoClient(env);
+      let schemaOk: boolean | null = null;
+      if (db.available) {
+        try {
+          await db.execute('SELECT 1 FROM system_audit_logs LIMIT 1');
+          schemaOk = true;
+        } catch { schemaOk = false; }
+      }
+      return json({
+        available: true,
+        version: APP_VERSION,
+        klines: { asset: probeAsset, source: klinesSource, candles: klinesCount, latencyMs: klinesMs, error: klinesError },
+        fx: { available: fxAvailable, configured: Boolean(env.TWELVEDATA_API_KEY), error: fxError, policy: 'EURUSD فقط با منبع FX رسمی — بدون کلید، سیگنال رسمی EURUSD متوقف است' },
+        news: { events: newsCount, diag: newsDiag.slice(0, 6) },
+        db: { available: db.available, migration004: schemaOk },
+        checkedAt: Date.now(),
+      });
+    }
+
+    if (url.pathname === '/api/calibration' && request.method === 'GET') {
+      const model = await getLatestCalibration(env);
+      return json({
+        available: model !== null,
+        model,
+        note: model
+          ? `کالیبراسیون فعال (${model.method} · آموزش روی ${model.nTrain} · holdout ${model.nHoldout}) — Brier ${model.metrics.brier} · ECE ${model.metrics.ece10}%`
+          : 'مدل کالیبراسیون هنوز آموزش ندیده — POST مدیریتی /api/calibration با دادهٔ تسویه‌شده',
+      });
+    }
+
+    if (url.pathname === '/api/calibration' && request.method === 'POST') {
+      const adminToken = env.SIGNALS_ADMIN_TOKEN;
+      if (!adminToken || request.headers.get('x-admin-token') !== adminToken) {
+        return jsonCors({ available: false, error: 'Admin authorization required' }, 401, request);
+      }
+      if (!rateLimit(request, 'calibration', 3)) return jsonCors({ available: false, error: 'Rate limit exceeded' }, 429, request);
+      const db = createTursoClient(env);
+      if (!db.available) return jsonCors({ available: false, error: 'Turso secrets not configured' }, 503, request);
+      try {
+        const res = await db.execute(
+          "SELECT confidence, candle_close_time, asset_id, tf FROM signal_records WHERE status IN ('WIN','LOSS') ORDER BY candle_close_time DESC LIMIT 5000"
+        );
+        const samples: CalibrationSample[] = res.rows.map((row) => ({
+          score: Number(row.confidence),
+          win: String(row.status) === 'WIN',
+          asset: String(row.asset_id),
+          tf: String(row.tf ?? '5m'),
+          ts: Number(row.candle_close_time),
+        }));
+        // دادهٔ تسویه‌شدهٔ واقعی فقط — بدون دادهٔ ساختگی (§22 مأموریت)
+        const model = fitCalibration(samples, { temporalSplit: true });
+        if (!model) return jsonCors({ available: false, error: 'نمونهٔ کافی برای آموزش وجود ندارد' }, 400, request);
+        const id = `${model.version}:${model.trainedAt}`;
+        await db.execute(
+          'INSERT OR REPLACE INTO calibration_models (id, model, method, n_train, n_holdout, brier, log_loss, ece10, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          [id, JSON.stringify(model), model.method, model.nTrain, model.nHoldout, model.metrics.brier, model.metrics.logLoss, model.metrics.ece10, Date.now()]
+        );
+        ctx.waitUntil(auditLog(env, 'admin', 'calibration-train', `${model.method} n=${model.nTrain}/${model.nHoldout} brier=${model.metrics.brier}`));
+        return jsonCors({ available: true, model }, 200, request);
+      } catch (e) {
+        return jsonCors({ available: false, error: (e as Error).message }, 503, request);
+      }
+    }
+
+    if (url.pathname === '/api/monitoring') {
+      const db = createTursoClient(env);
+      if (!db.available) return json({ available: false, note: 'Turso secrets not configured' });
+      try {
+        const limit = Math.min(1000, Math.max(50, Number(url.searchParams.get('limit') ?? '300')));
+        const res = await db.execute(
+          'SELECT id, issued_at, candle_open_time, candle_close_time, asset_id, asset_label, direction, confidence, entry_price, entry_quote, close_price, status, settle_source, settle_quality, decimals, tf, reasons FROM signal_records ORDER BY candle_close_time DESC LIMIT ' + limit
+        );
+        const records = (res.rows as Record<string, unknown>[]).map(reconcileWireRow).map((row) => ({
+          id: String(row.id), issuedAt: Number(row.issued_at), candleCloseTime: Number(row.candle_close_time),
+          status: String(row.status),
+        }));
+        const shaped = records.map((r) => ({ id: r.id, issuedAt: r.issuedAt, candleCloseTime: r.candleCloseTime, status: r.status })) as unknown as import('../src/types/trading').SignalRecord[];
+        const report = computeMonitoring(shaped, { recentWindow: 30 });
+        return json({ available: true, report });
+      } catch (e) {
+        return json({ available: false, error: (e as Error).message }, 503);
+      }
+    }
+
+    if (url.pathname === '/api/backtest' && request.method === 'POST') {
+      const adminToken = env.SIGNALS_ADMIN_TOKEN;
+      if (!adminToken || request.headers.get('x-admin-token') !== adminToken) {
+        return jsonCors({ available: false, error: 'Admin authorization required' }, 401, request);
+      }
+      if (!rateLimit(request, 'backtest', 6)) return jsonCors({ available: false, error: 'Rate limit exceeded' }, 429, request);
+      try {
+        const body = (await request.json()) as { symbol?: string; tf?: string; lookback?: number; mode?: string; purge?: number; embargo?: number };
+        const symbol = body.symbol && BINANCE_SYMBOLS[body.symbol] ? body.symbol : 'BTCUSDT';
+        const tfKey = (['5m', '15m'].includes(body.tf ?? '') ? body.tf : '5m') as keyof typeof TF_MAP;
+        const binanceSymbol = isFxAsset(symbol) ? null : BINANCE_SYMBOLS[symbol];
+        const candles = isFxAsset(symbol)
+          ? await fetchFxKlines(env, tfKey)
+          : (await fetchKlinesChain(binanceSymbol!, binanceSymbol!.replace(/USDT$/, '') + '-USDT', tfKey)).candles;
+        const assetCfg = { id: symbol, decimals: 5 } as unknown as Parameters<typeof runWalkForwardBacktest>[0];
+        const result = runWalkForwardBacktest(assetCfg, candles, {
+          lookback: Math.min(300, Math.max(40, Number(body.lookback ?? 110))),
+          mode: body.mode === 'rolling' || body.mode === 'expanding' ? body.mode : 'single-pass',
+          purge: Math.max(0, Number(body.purge ?? 1)),
+          embargo: Math.max(0, Number(body.embargo ?? 0)),
+          warmup: 220,
+        });
+        ctx.waitUntil(auditLog(env, 'admin', 'backtest-run', `${symbol} ${tfKey} → ${result ? `${result.evaluated} trades ${result.hitRatePct}%` : 'null'}`));
+        return jsonCors({ available: result !== null, result }, 200, request);
+      } catch (e) {
+        return jsonCors({ available: false, error: (e as Error).message }, 503, request);
+      }
+    }
+
+    if (url.pathname === '/api/schema' && request.method === 'POST') {
+      const adminToken = env.SIGNALS_ADMIN_TOKEN;
+      if (!adminToken || request.headers.get('x-admin-token') !== adminToken) {
+        return jsonCors({ available: false, error: 'Admin authorization required' }, 401, request);
+      }
+      if (!rateLimit(request, 'schema', 2)) return jsonCors({ available: false, error: 'Rate limit exceeded' }, 429, request);
+      try {
+        const r = await runSchemaMigrations(env);
+        ctx.waitUntil(auditLog(env, 'admin', 'schema-migrate', `applied=${r.applied.length} skipped=${r.skipped.length}`));
+        return jsonCors({ available: true, ...r }, 200, request);
+      } catch (e) {
+        return jsonCors({ available: false, error: (e as Error).message }, 503, request);
+      }
     }
 
     if (url.pathname === '/api/health') {
@@ -875,18 +1289,21 @@ const worker: Handler = {
       return json({
         ok: true,
         service: 'quant-oracle',
-        version: '2.15.0',
+        version: APP_VERSION,
         db: db.available,
-        // v2.9.0 - kalibrasyon-e dawr-e dovom: layeh 3->2 · conf 68->65 · flat-magnet & ob-os-unconfirmed -> yaddasht
-        // v2.10.0 - namayesh-e pishbini rooye chart TradingView (overlay + HUD daghigh-e motor)
-        // v2.11.0 - takmil-e pishbini rooye TV: khat-e vorud/hadaf + candl-e shabah + HUD radif 2 + banner-e tab-e kohne
-        // v2.12.0 - panjereh-e shabih-saz-e kandel ba maghyas-e dakheli-e mostaghel rooye chart TV (jaygozin-e masir-e taqribi-e gomrah-konande)
-        // v2.15.0 - dour-e daghat: kalibrasiun-e adad-e elami be bord-e vaghei + torom-e sekt-e zir-e seke-andaz
+        // v4.0.0 — Quant Oracle 4: Data Quality · Regime · MTF · Decision Engine ۱۲مرحله‌ای ·
+        // Calibration · Walk-Forward Purged · Monte Carlo · Net Performance · Strategy Lab ·
+        // Monitoring · FX-policy · Rate limit · Audit log
         gates: [
           'circuit-breaker', 'news-blocker', 'news-impact', 'btc-shock',
           'timer-direction', 'choppiness', 'wick-body', 'atr-gate', 'crowded-setup-70',
           'order-book-imbalance', 'cvd', 'dynamic-weights', 'backtest-winrate', 'walk-forward',
           'accuracy-circuit',
+          // v4.0.0
+          'data-quality', 'market-regime', 'mtf-confirmation', 'decision-engine-12',
+          'probability-calibration', 'walk-forward-purged', 'monte-carlo', 'net-performance',
+          'strategy-lab', 'performance-monitoring', 'fx-settlement-policy',
+          'rate-limiting', 'audit-log', 'tamper-guard',
         ],
       });
     }

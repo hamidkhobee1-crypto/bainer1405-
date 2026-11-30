@@ -1,5 +1,5 @@
 /**
- * accuracy.ts — مدار دقت (v2.15.0)
+ * accuracy.ts — مدار دقت تفکیک‌شده بر اساس تایم‌فریم (v3.0.0)
  *
  * ریشهٔ شکایت «سیگنال‌های ارسالی دقت ندارد»: عدد اطمینانِ اعلامی فقط از جمع
  * بونوس‌های لایه‌ها ساخته می‌شد (سقف ۹۲) و به دقتِ واقعی هیچ نسبتی نداشت —
@@ -20,10 +20,10 @@
  */
 
 import type { WalkForwardResult } from './walkforward';
-import type { SignalRecord } from '../types/trading';
+import type { SignalPeriod, SignalRecord } from '../types/trading';
 
 export interface AccuracyContext {
-  /** نمونه‌های تسویه‌شدهٔ Walk-Forward (همان دارایی) */
+  /** نمونه‌های تسویه‌شدهٔ Walk-Forward (همان دارایی و تایم‌فریم) */
   wfEvaluated: number;
   /** برد واقعی Walk-Forward (٪) */
   wfHitRatePct: number;
@@ -31,7 +31,7 @@ export interface AccuracyContext {
   wfCiHighPct: number;
   /** میانگین اطمینانِ اعلامی در Walk-Forward (٪) */
   wfAvgConfidencePct: number;
-  /** سیگنال‌های تسویه‌شدهٔ زندهٔ اخیر (همان دارایی اگر ≥۱۰ بود، وگرنه کل سبد) */
+  /** سیگنال‌های تسویه‌شدهٔ زندهٔ همان تایم‌فریم (دارایی، وگرنه سبد همان تایم‌فریم) */
   liveSettled: number;
   /** برد واقعی زنده (٪) */
   liveWinRatePct: number;
@@ -56,14 +56,15 @@ export const ACCURACY_LIVE_FLOOR_PCT = 45;
 export const ACCURACY_CI_HIGH_FLOOR_PCT = 55;
 export const ACCURACY_GAP_SURCHARGE_MIN = 8;
 
-/** ساخت کانتکست دقت از Walk-Forward همان دارایی + تاریخچهٔ زندهٔ تسویه‌شده */
+/** ساخت کانتکست دقت از Walk-Forward و تاریخچهٔ زندهٔ همان دارایی و تایم‌فریم */
 export function buildAccuracyContext(
   wf: WalkForwardResult | null | undefined,
   settledSignals: SignalRecord[],
-  assetId: string
+  assetId: string,
+  tf: SignalPeriod = '5m'
 ): AccuracyContext | null {
   // فقط رکوردهای تسویه‌شدهٔ قطعی (WIN/LOSS) — TIE و PENDING بی‌طرف‌اند
-  const settled = settledSignals.filter((s) => s.status === 'WIN' || s.status === 'LOSS');
+  const settled = settledSignals.filter((s) => (s.status === 'WIN' || s.status === 'LOSS') && (s.tf ?? '5m') === tf);
   const assetSettled = settled.filter((s) => s.assetId === assetId);
   const recent = (arr: SignalRecord[], n: number) =>
     [...arr].sort((a, b) => b.candleCloseTime - a.candleCloseTime).slice(0, n);

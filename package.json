@@ -1,7 +1,7 @@
 {
-  "name": "react-example",
+  "name": "bainer1405-quant-oracle",
   "private": true,
-  "version": "0.0.0",
+  "version": "3.0.0",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
@@ -9,7 +9,8 @@
     "start": "node server.ts",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test": "tsx scripts/test_settlement.ts && tsx scripts/test_settlement_timeframes.ts && tsx scripts/test_tf15.ts && tsx scripts/test_walkforward.ts && tsx scripts/test_walkforward_v4.ts && tsx scripts/test_accuracy_circuit.ts && tsx scripts/test_gate.ts && tsx scripts/test_assets.ts && tsx scripts/test_timers.ts && tsx scripts/test_history_sync.ts && tsx scripts/test_indicators.ts && tsx scripts/test_data_quality.ts && tsx scripts/test_regime.ts && tsx scripts/test_mtf.ts && tsx scripts/test_decision.ts && tsx scripts/test_calibration.ts && tsx scripts/test_net_performance.ts && tsx scripts/test_settlement_fx.ts && tsx scripts/test_security_worker.ts && tsx scripts/test_news.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

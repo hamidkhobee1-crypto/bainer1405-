@@ -216,13 +216,12 @@ console.log('سناریو ۷ — انتخاب «نزدیک‌ترین» کندل
 console.log('==========================================================');
 {
   const now = T + FIVE + APPROX_SETTLE_DELAY_MS + 1_000;
-  const approx = pickApproximateCandle(brokenFeed, T);
+  const approx = pickApproximateCandle(brokenFeed, T, '5m', now);
   const prevDelta = Math.abs(prevCandle.time - T);
   const nextDelta = Math.abs(nextCandle.time - T);
   console.log(`فاصلهٔ کندل قبلی: ${prevDelta / 1000}s | فاصلهٔ کندل بعدی: ${nextDelta / 1000}s`);
-  console.log(`انتخاب تقریبی: کندل ${new Date(approx?.time ?? 0).toISOString().slice(11, 16)} (همیشه با برچسب «تسویه تقریبی»)`);
-  check('کندل تقریبی هرگز کندل دقیق هدف تلقی نمی‌شود', approx !== undefined && !pickExactClosedCandle(brokenFeed, T, T + FIVE, now), true);
-  check('فاصلهٔ کندل انتخابی <= ۵ دقیقه', (approx ? Math.abs(approx.time - T) : Infinity) <= FIVE, true);
+  check('کندل مجاور هرگز جای کندل هدف را در تسویه تقریبی نمی‌گیرد', approx === undefined, true);
+  check('بدون timestamp نزدیک، سیگنال باید PENDING بماند', !pickExactClosedCandle(brokenFeed, T, T + FIVE, now), true);
 }
 
 console.log('\n==========================================================');

@@ -1,0 +1,70 @@
+{
+  "fetchedAt": "2026-11-30T20:07:20.920Z",
+  "source": "binance_vision",
+  "series": [
+    {
+      "file": "replay_BTCUSDT_5m.json",
+      "symbol": "BTCUSDT",
+      "tf": "5m",
+      "count": 1000,
+      "firstOpen": 1795769400000,
+      "lastOpen": 1796069100000
+    },
+    {
+      "file": "replay_ETHUSDT_5m.json",
+      "symbol": "ETHUSDT",
+      "tf": "5m",
+      "count": 1000,
+      "firstOpen": 1795769400000,
+      "lastOpen": 1796069100000
+    },
+    {
+      "file": "replay_SOLUSDT_5m.json",
+      "symbol": "SOLUSDT",
+      "tf": "5m",
+      "count": 1000,
+      "firstOpen": 1795769400000,
+      "lastOpen": 1796069100000
+    },
+    {
+      "file": "replay_DOGEUSDT_5m.json",
+      "symbol": "DOGEUSDT",
+      "tf": "5m",
+      "count": 1000,
+      "firstOpen": 1795769400000,
+      "lastOpen": 1796069100000
+    },
+    {
+      "file": "replay_XRPUSDT_5m.json",
+      "symbol": "XRPUSDT",
+      "tf": "5m",
+      "count": 1000,
+      "firstOpen": 1795769400000,
+      "lastOpen": 1796069100000
+    },
+    {
+      "file": "replay_BTCUSDT_15m.json",
+      "symbol": "BTCUSDT",
+      "tf": "15m",
+      "count": 1000,
+      "firstOpen": 1795169700000,
+      "lastOpen": 1796068800000
+    },
+    {
+      "file": "replay_ETHUSDT_15m.json",
+      "symbol": "ETHUSDT",
+      "tf": "15m",
+      "count": 1000,
+      "firstOpen": 1795169700000,
+      "lastOpen": 1796068800000
+    },
+    {
+      "file": "replay_EURUSDT_5m.json",
+      "symbol": "EURUSDT",
+      "tf": "5m",
+      "count": 1000,
+      "firstOpen": 1795769400000,
+      "lastOpen": 1796069100000
+    }
+  ]
+}

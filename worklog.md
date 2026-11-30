@@ -834,3 +834,29 @@
 - self-heal ۱/۳: در نگاه اول بلوکِ «عدد نرسید به آستانهٔ جریمه‌خورده» فقط note بود → به blockReason تبدیل شد.
 
 **noQA:** (۱) کالیبراسیون «نصفِ شکاف» انتخاب شد نه حذف کامل — نگه‌داشتنِ بخشی از اطلاعِ لایه‌ها با محافظت از کاربر در برابر عددِ بادکرده؛ (۲) ترمز زنده فقط از سیگنال‌های تسویه‌شدهٔ واقعی می‌خواند، نه از جعل؛ (۳) صادره ممکن است کمتر شود — این «دقت بیشتر با فرصت کمتر» است و معاوضهٔ آگاهانهٔ این نسخه.
+
+
+# نسخه 3.0.0 — اصلاحات و آزمون‌ها
+
+نسخه 3.0.0 در 2026-11-30 آماده شد. خلاصه تغییرات در CHANGELOG-3.0.0.md ثبت شده است. تغییرات کلیدی شامل استریم مستقل 5m/15m، تسویه تایم‌فریم‌محور، جداسازی مدار دقت و Walk-Forward بر اساس تایم‌فریم، منع synthetic در صدور رسمی، ذخیره tf در Turso و کنترل دسترسی حذف تاریخچه با SIGNALS_ADMIN_TOKEN است.
+
+---
+
+# نسخه 4.0.0 — Quant Oracle 4: مهندسی کمی کامل (مهارت غالب: zagent · 2026-12-01)
+
+## ۱) ممیزی مهندسی معکوس 3.0.0/3.0.1
+- lint قرمز بود (historyApi.ts tf typing) — build breaker واقعی؛ رفع شد.
+- خط مبنای اندازه‌گیری‌شده روی ۸ سری واقعی Binance (۶٬۲۴۰ کندل هدف، بدون نشت): موتور تنها 539 سیگنال/برد 53.6٪/اعلامی 83.5٪ (شکاف +30، ECE ~33٪)؛ مسیر تولیدی (موتور+گیت‌ها) 348/53.1٪؛ EURUSDT مبنا 43.5٪ (زیر سربه‌سیر payout 0.9=52.63٪). شواهد: docs/baseline-v3.0.1-replay.json و docs/baseline-v3.0.1-production-replay.json.
+- گزارش کامل ۲۲ ایراد با فایل/محل/شدت/راه‌حل: docs/ISSUES-3.0.1.md.
+
+## ۲) پیاده‌سازی (۱۲ موتور جدید + Worker + DB + UI)
+- موتورها: indicators (Wilder استاندارد)، dataQuality، regime، structure، mtf، decision (۱۲مرحله‌ای، weights-v4.0.0)، calibration (Platt/Isotonic/Brier/ECE، بدون نشت)، netPerformance، monteCarlo (بلوکی)، strategyLab (Champion/Challenger+Drift)، monitoring، walkforward v4 (purge/embargo/warmup 220/متریک کامل).
+- Worker: EURUSD فقط FX (TwelveData secret)؛ POST /api/calibration و /api/backtest و /api/schema (مدیریتی)؛ GET /api/monitoring و /api/diagnostics؛ tamper-guard + rate-limit + CORS allowlist + audit log؛ health = APP_VERSION مشترک.
+- DB: migration 004 (۹ جدول §15 + ۹ ستون ممیزی سیگنال + VIEW signals).
+- UI: QuantSuite (هوش بازار/کیفیت داده/ریسک/آزمایشگاه) با حفظ ظاهر؛ گارد تسویه EURUSD؛ فیلدهای v4 در رکورد سیگنال.
+
+## ۳) آزمون و مقایسهٔ صادقانه
+- ۲۰ مجموعه تست / ۴۲۰ PASS / 0 FAIL؛ lint سبز؛ build production موفق (630KB→gzip 196KB) — اولین build موفق این کدبیس.
+- Replay 4.0.0 قهرمان = دقیقاً رفتار تولیدی 3.0.1 (۳۴۸ سیگنال/۵۳٫۱٪ — صفر رگرسیون، طراحی‌شده).
+- چالش‌گر (وتوهای ساختاری فعال) OOS: 328 سیگنال/52.9٪ و زیرمجموعهٔ وتوشده برد 54.6٪ داشت → طبق §12/§22 وتوها در observation ماندند؛ فعال‌سازی فقط با تأیید OOS معنادار. ادعای «ارتقای دقت» داده نمی‌شود؛ ادعا = یکپارچگی/شفافیت/ابزار بهبود بدون رگرسیون.
+- self-heal: (۱) EMA/MTF/regime تست‌ها با سری‌های بدون نوسان → سری‌های قطعی اصلاح شد (رفع فرض نادرست تست، نه کد)؛ (۲) isOfficialDataAllowed DEGRADED→مجاز با یادداشت؛ (۳) SignalWire export برای تست. هر سه در سهمیهٔ ≤3.

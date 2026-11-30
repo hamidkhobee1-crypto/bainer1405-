@@ -24,9 +24,13 @@ import {
   type BacktestResult,
   type DecisionOutcome,
 } from './engine/gatekeeper';
+import { decide, type DecisionOutput } from './engine/decision';
 import { runWalkForwardBacktest, type WalkForwardResult } from './engine/walkforward';
 import { buildAccuracyContext } from './engine/accuracy';
 import { getSessionStatus, selectBestOpportunity } from './engine/quantEngine';
+import { QuantSuite } from './components/QuantSuite';
+import { isSettlementSourceAllowed, settlementPolicyFor } from './engine/settlement';
+import type { CalibrationModel } from './engine/calibration';
 import {
   APPROX_SETTLE_DELAY_MS,
   judgeSignal,
@@ -79,6 +83,10 @@ function periodMsOf(tf: SignalPeriod): number {
   return tf === '15m' ? FIFTEEN_MINUTES_MS : FIVE_MINUTES_MS;
 }
 
+function closedCandleKey(assetId: AssetId, tf: SignalPeriod, time: number): string {
+  return `${assetId}:${tf}:${time}`;
+}
+
 function loadStoredSignalTf(): SignalPeriod {
   try {
     return localStorage.getItem(STORAGE_TF_KEY) === '15m' ? '15m' : '5m';
@@ -100,9 +108,10 @@ function dayKeyOf(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
-function loadLayerStats(assetId: AssetId): LayerStatsMap {
+function loadLayerStats(assetId: AssetId, tf: SignalPeriod = '5m'): LayerStatsMap {
   try {
-    const raw = localStorage.getItem(`${LAYER_STATS_KEY}:${assetId}`);
+    const scopedKey = `${LAYER_STATS_KEY}:${assetId}:${tf}`;
+    const raw = localStorage.getItem(scopedKey) ?? (tf === '5m' ? localStorage.getItem(`${LAYER_STATS_KEY}:${assetId}`) : null);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed === 'object') return parsed as LayerStatsMap;
@@ -112,9 +121,9 @@ function loadLayerStats(assetId: AssetId): LayerStatsMap {
   return {};
 }
 
-function saveLayerStats(assetId: AssetId, stats: LayerStatsMap): void {
+function saveLayerStats(assetId: AssetId, stats: LayerStatsMap, tf: SignalPeriod = '5m'): void {
   try {
-    localStorage.setItem(`${LAYER_STATS_KEY}:${assetId}`, JSON.stringify(stats));
+    localStorage.setItem(`${LAYER_STATS_KEY}:${assetId}:${tf}`, JSON.stringify(stats));
   } catch {
     // Ignore quota
   }
@@ -281,8 +290,8 @@ export default function App() {
 
   const newsEventsRef = useRef<CalendarEvent[] | undefined>(undefined);
   const streamLatencyRef = useRef<number | null>(null);
-  const backtestCacheRef = useRef<Map<AssetId, { key: number; result: BacktestResult }>>(new Map());
-  const wfCacheRef = useRef<Map<AssetId, { key: number; result: WalkForwardResult }>>(new Map());
+  const backtestCacheRef = useRef<Map<string, { key: number; result: BacktestResult }>>(new Map());
+  const wfCacheRef = useRef<Map<string, { key: number; result: WalkForwardResult }>>(new Map());
 
   const candlesCacheRef = useRef<Partial<Record<AssetId, Candle[]>>>({});
   const closedKlinesRef = useRef<Record<string, Candle>>({});
@@ -299,6 +308,8 @@ export default function App() {
   const remainingSecRef = useRef<number>(remainingSeconds);
   const scanningRef = useRef<boolean>(scanningAll);
   const signalTfRef = useRef<SignalPeriod>(signalTf);
+  // v4.0.0 — مدل کالیبراسیون فعال (از /api/calibration) — احتمال اعلامی فقط از دادهٔ تسویه‌شدهٔ واقعی
+  const calibrationModelRef = useRef<CalibrationModel | null>(null);
 
   useEffect(() => {
     selectedAssetRef.current = selectedAssetId;
@@ -403,6 +414,21 @@ export default function App() {
         reasons: pred.reasons,
         decimals: asset.decimals,
         tf,
+        // ---- v4.0.0 — الزامات §15: نسخهٔ استراتژی/مدل/منبع داده + رژیم + احتمال کالیبره ----
+        ...((): Partial<SignalRecord> => {
+          const d = pred as Partial<DecisionOutput>;
+          return {
+            entrySource: d.entrySource,
+            strategyVersion: d.strategyVersion,
+            decisionVersion: d.decisionVersion,
+            weightsVersion: d.weightsVersion,
+            marketRegime: d.regime?.label,
+            finalTier: d.finalDirectionV4,
+            dataQualityScore: d.dataQuality?.qualityScore,
+            calibratedProbability: d.calibratedProbability?.displayPct,
+            modelVersion: d.decisionVersion,
+          };
+        })(),
       };
 
       // Mid-candle manual entries stay locked at the exact click price
@@ -420,17 +446,18 @@ export default function App() {
     async (assetId: AssetId, candles: Candle[], tf: SignalPeriod = '5m') => {
     if (candles.length < 230) return;
     const key = Math.floor(Date.now() / periodMsOf(tf));
-    const cached = backtestCacheRef.current.get(assetId);
+    const cacheId = `${assetId}:${tf}`;
+    const cached = backtestCacheRef.current.get(cacheId);
     if (cached && cached.key === key) {
       setBacktestInfo((prev) => ({ ...prev, [assetId]: cached.result }));
       return;
     }
     try {
       const result = backtestStrategy(ASSET_MAP[assetId], candles, { candles: 100, tf });
-      backtestCacheRef.current.set(assetId, { key, result });
+      backtestCacheRef.current.set(cacheId, { key, result });
       setBacktestInfo((prev) => ({ ...prev, [assetId]: result }));
       if (result.samples >= 10) {
-        saveLayerStats(assetId, mergeLayerStats(loadLayerStats(assetId), result.layerStats));
+        saveLayerStats(assetId, mergeLayerStats(loadLayerStats(assetId, tf), result.layerStats), tf);
       }
     } catch {
       // بک‌تست هرگز نباید جریان اصلی را بشکند
@@ -440,10 +467,11 @@ export default function App() {
   );
 
   /** اعتبارسنجی آماری Walk-Forward — غیرمسدودکننده، با کش هر کندل (v2.2.0) */
-  const runWalkForwardForAsset = useCallback(async (assetId: AssetId, candles: Candle[]) => {
+  const runWalkForwardForAsset = useCallback(async (assetId: AssetId, candles: Candle[], tf: SignalPeriod = '5m') => {
     if (candles.length < 230) return;
-    const key = Math.floor(Date.now() / FIVE_MINUTES_MS);
-    const cached = wfCacheRef.current.get(assetId);
+    const key = Math.floor(Date.now() / periodMsOf(tf));
+    const cacheId = `${assetId}:${tf}`;
+    const cached = wfCacheRef.current.get(cacheId);
     if (cached && cached.key === key) {
       setWfInfo((prev) => ({ ...prev, [assetId]: cached.result }));
       return;
@@ -454,7 +482,7 @@ export default function App() {
       await new Promise((r) => window.setTimeout(r, 30));
       const result = runWalkForwardBacktest(ASSET_MAP[assetId], candles, { lookback: 110 });
       if (result) {
-        wfCacheRef.current.set(assetId, { key, result });
+        wfCacheRef.current.set(cacheId, { key, result });
         setWfInfo((prev) => ({ ...prev, [assetId]: result }));
       }
     } catch {
@@ -464,11 +492,12 @@ export default function App() {
     }
   }, []);
 
-  const syncTargetCandleEntries = useCallback((assetId: AssetId, candle: Candle) => {
+  const syncTargetCandleEntries = useCallback((assetId: AssetId, candle: Candle, tf: SignalPeriod = '5m') => {
     const hasPendingToSync = signalsRef.current.some(
       (sig) =>
         sig.status === 'PENDING' &&
         sig.assetId === assetId &&
+        (sig.tf ?? '5m') === tf &&
         sig.candleOpenTime > sig.issuedAt &&
         !syncedEntryIdsRef.current.has(sig.id) &&
         Math.abs(candle.time - sig.candleOpenTime) < 30_000
@@ -480,6 +509,7 @@ export default function App() {
         if (
           sig.status !== 'PENDING' ||
           sig.assetId !== assetId ||
+          (sig.tf ?? '5m') !== tf ||
           sig.candleOpenTime <= sig.issuedAt ||
           syncedEntryIdsRef.current.has(sig.id) ||
           Math.abs(candle.time - sig.candleOpenTime) >= 30_000
@@ -509,6 +539,7 @@ export default function App() {
 
       try {
         const feed = await fetchMarketCandles(asset);
+        const analysisTf: SignalPeriod = '5m';
         candlesCacheRef.current[assetId] = feed.candles;
         sourceCacheRef.current[assetId] = feed.source;
         setCandlesByAsset((prev) => ({ ...prev, [assetId]: feed.candles }));
@@ -516,12 +547,12 @@ export default function App() {
         // Cache all finalized historical bars (all except the currently forming last bar)
         for (let i = 0; i < feed.candles.length - 1; i++) {
           const c = feed.candles[i];
-          closedKlinesRef.current[`${assetId}:${c.time}`] = c;
+          closedKlinesRef.current[closedCandleKey(assetId, analysisTf, c.time)] = c;
         }
 
         const lastCandle = feed.candles[feed.candles.length - 1];
         if (lastCandle) {
-          syncTargetCandleEntries(assetId, lastCandle);
+          syncTargetCandleEntries(assetId, lastCandle, analysisTf);
         }
 
         const existingTicker = tickersRef.current[assetId];
@@ -567,7 +598,8 @@ export default function App() {
         // v2.3.0 — HTF برای نمایش چارت در تایم‌فریم‌های ۱m/۱۵m/۱h (رأی جهت در موتور مستقل از UI است)
         setHtfByAsset((prev) => ({ ...prev, [assetId]: htf }));
         const cvd = await fetchCvdSnapshot(assetId, asset.binanceSymbol);
-        const outcome = runDecision(asset, {
+        // v4.0.0 — خط لولهٔ ۱۲مرحله‌ای: کیفیت داده، رژیم، MTF، ساختار، ریسک، کالیبراسیون
+        const outcome = decide(asset, {
           candles5m: effectiveCandles,
           source: feed.source,
           primaryTf: signalTfRef.current,
@@ -586,14 +618,19 @@ export default function App() {
             : { available: false },
           cvd,
           news: newsEventsRef.current,
-          layerStats: loadLayerStats(assetId),
+          layerStats: loadLayerStats(assetId, signalTfRef.current),
           breakerOverride: breakerState(signalsRef.current, assetId, Date.now()),
-          // v2.15.0 — مدار دقت: عدد اعلامی به برد واقعی (Walk-Forward + زنده) گره می‌خورد
+          // v3.0.0 — مدار دقت: عدد اعلامی به برد واقعی (Walk-Forward + زنده) گره می‌خورد
           accuracy: buildAccuracyContext(
-            wfCacheRef.current.get(assetId)?.result ?? null,
+            wfCacheRef.current.get(`${assetId}:${signalTfRef.current}`)?.result ?? null,
             signalsRef.current,
-            assetId
+            assetId,
+            signalTfRef.current
           ),
+          // v4.0.0
+          entrySource: feed.source,
+          isOfficial: isOfficialTrigger,
+          calibrationModel: calibrationModelRef.current,
         }, isOfficialTrigger);
         setPredictions((prev) => ({ ...prev, [assetId]: outcome }));
 
@@ -606,11 +643,11 @@ export default function App() {
               : feed.candles;
           if (btCandles.length >= 230) {
             void runBacktestForAsset(assetId, btCandles, signalTfRef.current);
-            void runWalkForwardForAsset(assetId, btCandles);
+            void runWalkForwardForAsset(assetId, btCandles, signalTfRef.current);
           }
         }
 
-        if (isOfficialTrigger && autoRecord) {
+        if (isOfficialTrigger && autoRecord && feed.source !== 'synthetic' && outcome.source !== 'synthetic') {
           setLastAutoTriggerAt(Date.now());
           if (outcome.direction === 'CALL' || outcome.direction === 'PUT') {
             recordSignalEntry(outcome, undefined, true);
@@ -672,7 +709,7 @@ export default function App() {
         if (isOfficialTrigger) {
           setLastAutoTriggerAt(Date.now());
           const targetPred = bestSummary ? bestSummary.best : scannedMap[selectedAssetRef.current];
-          if (targetPred && (targetPred.direction === 'CALL' || targetPred.direction === 'PUT')) {
+          if (targetPred && targetPred.source !== 'synthetic' && (targetPred.direction === 'CALL' || targetPred.direction === 'PUT')) {
             recordSignalEntry(targetPred, undefined, true, officialTargetOpenTime);
           }
         }
@@ -690,68 +727,66 @@ export default function App() {
     // Wait 1.5s past candleCloseTime unless WebSocket already confirmed the bar closed
     const readyToSettle = signalsRef.current.filter((sig) => {
       if (sig.status !== 'PENDING') return false;
-      const wsClosed = closedKlinesRef.current[`${sig.assetId}:${sig.candleOpenTime}`];
+      const wsClosed = closedKlinesRef.current[closedCandleKey(sig.assetId, sig.tf ?? '5m', sig.candleOpenTime)];
       return Boolean(wsClosed) || now >= sig.candleCloseTime + 1500;
     });
     if (readyToSettle.length === 0) return;
 
     settlingRef.current = true;
     try {
-      const uniqueAssetIds = Array.from(new Set(readyToSettle.map((s) => s.assetId)));
+      const feedKeys = Array.from(new Set(readyToSettle.map((s) => `${s.assetId}:${s.tf ?? '5m'}`)));
       const results = await Promise.all(
-        uniqueAssetIds.map(async (id) => {
+        feedKeys.map(async (feedKey) => {
+          const [id, tf] = feedKey.split(':') as [AssetId, SignalPeriod];
           const asset = ASSET_MAP[id];
           if (!asset)
             return {
-              id,
+              id, tf,
               candles: [] as Candle[],
               source: undefined as MarketDataSource | undefined,
             };
           try {
-            const sigTf = readyToSettle.find((x) => x.assetId === id)?.tf ?? '5m';
-            const feed = await fetchMarketCandles(asset, sigTf);
+            const feed = await fetchMarketCandles(asset, tf);
             for (let i = 0; i < feed.candles.length - 1; i++) {
               const c = feed.candles[i];
-              closedKlinesRef.current[`${id}:${c.time}`] = c;
+              closedKlinesRef.current[closedCandleKey(id, tf, c.time)] = c;
             }
-            return { id, candles: feed.candles, source: feed.source };
+            return { id, tf, candles: feed.candles, source: feed.source };
           } catch {
             return {
-              id,
-              candles: candlesCacheRef.current[id] ?? [],
-              source: sourceCacheRef.current[id],
+              id, tf,
+              candles: [],
+              source: undefined,
             };
           }
         })
       );
 
-      const candleMap = new Map(results.map((r) => [r.id, r.candles]));
-      const sourceMap = new Map(results.map((r) => [r.id, r.source]));
+      const candleMap = new Map(results.map((r) => [`${r.id}:${r.tf}`, r.candles]));
+      const sourceMap = new Map(results.map((r) => [`${r.id}:${r.tf}`, r.source]));
 
       // Fetch exact historical bar from Binance if a pending signal is outside the 220-bar window
       const exactFallbackMap = new Map<string, { candle: Candle; approximate: boolean }>();
       await Promise.all(
         readyToSettle.map(async (sig) => {
-          const wsClosed = closedKlinesRef.current[`${sig.assetId}:${sig.candleOpenTime}`];
+          const wsClosed = closedKlinesRef.current[closedCandleKey(sig.assetId, sig.tf ?? '5m', sig.candleOpenTime)];
           if (wsClosed) return;
-          const candles = candleMap.get(sig.assetId) ?? candlesCacheRef.current[sig.assetId] ?? [];
+          // v4.0.0 — تسویهٔ EURUSD هرگز با کندل بایننس (EURUSDT) انجام نمی‌شود؛ فقط منبع FX
+          if (settlementPolicyFor(sig.assetId) === 'fx_required') return;
+          const candles = candleMap.get(`${sig.assetId}:${sig.tf ?? '5m'}`) ?? [];
           const found = pickExactClosedCandle(
             candles,
             sig.candleOpenTime,
             sig.candleCloseTime,
-            Date.now()
+            Date.now(),
+            sig.tf ?? '5m'
           );
           if (!found) {
             const asset = ASSET_MAP[sig.assetId];
-            if (asset) {
+            if (asset && sig.assetId !== 'EURUSD') {
               const fetched = await fetchExactCandleByOpenTime(asset, sig.candleOpenTime, sig.tf ?? '5m');
               if (fetched) {
-                if (sig.assetId === 'EURUSD') {
-                  // EURUSDT بایننس در برابر ورودِ یاهو مبنا دارد → تسویه با برچسب تقریبی
-                  exactFallbackMap.set(sig.id, { candle: fetched, approximate: true });
-                } else {
-                  closedKlinesRef.current[`${sig.assetId}:${sig.candleOpenTime}`] = fetched;
-                }
+                closedKlinesRef.current[closedCandleKey(sig.assetId, sig.tf ?? '5m', sig.candleOpenTime)] = fetched;
               }
             }
           }
@@ -767,7 +802,7 @@ export default function App() {
           // گارد سخت: هرگز قبل از بسته‌شدن واقعی کندل هدف تسویه نکن
           if (currentNow < sig.candleCloseTime) return sig;
 
-          const wsClosed = closedKlinesRef.current[`${sig.assetId}:${sig.candleOpenTime}`];
+          const wsClosed = closedKlinesRef.current[closedCandleKey(sig.assetId, sig.tf ?? '5m', sig.candleOpenTime)];
           const exactFallback = exactFallbackMap.get(sig.id);
 
           if (!wsClosed && !exactFallback && currentNow < sig.candleCloseTime + 1500) {
@@ -787,8 +822,8 @@ export default function App() {
             settleSource = 'binance';
             settleQuality = exactFallback.approximate ? 'approximate' : 'exact';
           } else {
-            const candles = candleMap.get(sig.assetId) ?? candlesCacheRef.current[sig.assetId] ?? [];
-            const feedSource = sourceMap.get(sig.assetId) ?? sourceCacheRef.current[sig.assetId];
+            const candles = candleMap.get(`${sig.assetId}:${sig.tf ?? '5m'}`) ?? [];
+            const feedSource = sourceMap.get(`${sig.assetId}:${sig.tf ?? '5m'}`);
 
             // دادهٔ ساختگی هرگز نباید عدد تسویه تولید کند — سیگنال PENDING می‌ماند
             if (feedSource === 'synthetic') return sig;
@@ -797,15 +832,16 @@ export default function App() {
               candles,
               sig.candleOpenTime,
               sig.candleCloseTime,
-              currentNow
+              currentNow,
+              sig.tf ?? '5m'
             );
             if (exactClosed) {
               settledCandle = exactClosed;
               settleSource = feedSource;
               settleQuality = settleQualityForSource(sig.assetId, feedSource);
-            } else if (currentNow >= sig.candleCloseTime + APPROX_SETTLE_DELAY_MS) {
+            } else if (currentNow >= sig.candleCloseTime + Math.max(APPROX_SETTLE_DELAY_MS, periodMsOf(sig.tf ?? '5m'))) {
               // آخرین راه پس از ۱۰ دقیقه: نزدیک‌ترین کندل از نظر زمان، همیشه با برچسب تقریبی
-              const approx = pickApproximateCandle(candles, sig.candleOpenTime);
+              const approx = pickApproximateCandle(candles, sig.candleOpenTime, sig.tf ?? '5m', currentNow);
               if (approx) {
                 settledCandle = approx;
                 settleSource = feedSource;
@@ -815,6 +851,10 @@ export default function App() {
           }
 
           if (!settledCandle) return sig;
+
+          // v4.0.0 — §8 مأموریت: تسویه فقط با منبع مجاز همان دارایی (EURUSD فقط FX؛
+          // هرگز Binance) — در نبود منبع مجاز، PENDING می‌ماند (تصمیم صادقانه، نه تسویهٔ مبنای متفاوت)
+          if (!isSettlementSourceAllowed(sig.assetId, settleSource)) return sig;
 
           let resolvedEntryPrice = sig.entryPrice;
 
@@ -850,18 +890,19 @@ export default function App() {
   // Live Binance Vision WebSocket Stream: updates live prices and forming candle OHLC
   useEffect(() => {
     const unsubscribe = subscribeBinanceKlineStream(
-      ({ assetId, candle, isClosed, latencyMs }) => {
+      ({ assetId, tf, candle, isClosed, latencyMs }) => {
         if (assetId === 'EURUSD' && sourceCacheRef.current.EURUSD === 'yahoo_fx') {
           return;
         }
 
         if (isClosed) {
-          closedKlinesRef.current[`${assetId}:${candle.time}`] = candle;
+          closedKlinesRef.current[closedCandleKey(assetId, tf, candle.time)] = candle;
           if (
             signalsRef.current.some(
               (sig) =>
                 sig.status === 'PENDING' &&
                 sig.assetId === assetId &&
+                (sig.tf ?? '5m') === tf &&
                 Math.abs(sig.candleOpenTime - candle.time) < 30_000
             )
           ) {
@@ -875,8 +916,8 @@ export default function App() {
           streamLatencyRef.current = prev === null ? latencyMs : Math.round(prev * 0.8 + latencyMs * 0.2);
         }
 
-        syncTargetCandleEntries(assetId, candle);
-        setLiveCandles((prev) => ({ ...prev, [assetId]: candle }));
+        syncTargetCandleEntries(assetId, candle, tf);
+        if (tf === '5m') setLiveCandles((prev) => ({ ...prev, [assetId]: candle }));
         setTickers((prev) => {
           const prevTicker = prev[assetId];
           const prevPrice = prevTicker?.price ?? candle.close;
@@ -971,6 +1012,20 @@ export default function App() {
       setNewsEvents(events);
     });
 
+    // v4.0.0 — مدل کالیبراسیون فعال (احتمال واقعی فقط از دادهٔ تسویه‌شدهٔ سرور)
+    void (async () => {
+      try {
+        const res = await fetch('/api/calibration', { signal: AbortSignal.timeout(8000) });
+        if (!res.ok) return;
+        const payload = (await res.json()) as { available?: boolean; model?: CalibrationModel | null };
+        if (alive && payload.available && payload.model) {
+          calibrationModelRef.current = payload.model;
+        }
+      } catch {
+        // بدون مدل کالیبراسیون، عدد اعلامی با یادداشت «کالیبراسیون غیرفعال» نمایش داده می‌شود
+      }
+    })();
+
     return () => {
       alive = false;
     };
@@ -1051,7 +1106,7 @@ export default function App() {
               : candlesCacheRef.current[sel];
           if (btCandles && btCandles.length >= 230) {
             void runBacktestForAsset(sel, btCandles, signalTfRef.current);
-            void runWalkForwardForAsset(sel, btCandles);
+            void runWalkForwardForAsset(sel, btCandles, signalTfRef.current);
           }
         }, 1200);
       }
@@ -1071,15 +1126,20 @@ export default function App() {
         // دقت: تسویهٔ دستی فقط پس از بسته‌شدن واقعی کندل و فقط با کندل دقیق هدف مجاز است
         if (now < sig.candleCloseTime) return sig;
 
-        const exactClosed =
-          closedKlinesRef.current[`${sig.assetId}:${sig.candleOpenTime}`] ??
-          pickExactClosedCandle(
-            candlesCacheRef.current[sig.assetId] ?? [],
-            sig.candleOpenTime,
-            sig.candleCloseTime,
-            now
-          );
-        if (!exactClosed) return sig; // به‌جای حدس زدن عدد، در انتظار دادهٔ دقیق می‌مانیم
+        const tf = sig.tf ?? '5m';
+        const wsClosed = closedKlinesRef.current[closedCandleKey(sig.assetId, tf, sig.candleOpenTime)];
+        // ۱۵m هرگز از کش ۵m استفاده نمی‌کند؛ تسویهٔ دستی فقط با استریم همان تایم‌فریم.
+        const exactClosed = wsClosed ?? (tf === '5m'
+          ? pickExactClosedCandle(
+              candlesCacheRef.current[sig.assetId] ?? [],
+              sig.candleOpenTime,
+              sig.candleCloseTime,
+              now,
+              '5m'
+            )
+          : undefined);
+        const settleSource = wsClosed ? 'binance_vision' : sourceCacheRef.current[sig.assetId];
+        if (!exactClosed || settleSource === 'synthetic') return sig; // داده نامعتبر/مصنوعی هرگز مبنای تسویه نیست
 
         let resolvedEntry = sig.entryPrice;
         if (sig.candleOpenTime > sig.issuedAt && !syncedEntryIdsRef.current.has(sig.id)) {
@@ -1093,8 +1153,8 @@ export default function App() {
           entryPrice: verdict.entryPrice,
           closePrice: verdict.closePrice,
           status: verdict.status,
-          settleSource: sourceCacheRef.current[sig.assetId],
-          settleQuality: settleQualityForSource(sig.assetId, sourceCacheRef.current[sig.assetId]),
+          settleSource,
+          settleQuality: settleQualityForSource(sig.assetId, settleSource),
         };
       })
     );
@@ -1356,19 +1416,32 @@ export default function App() {
           signals={signals}
           onRun={() => {
             unlockAudioContext();
-            runWalkForwardForAsset(selectedAssetId, candlesByAsset[selectedAssetId] ?? []);
+            runWalkForwardForAsset(selectedAssetId, candlesByAsset[selectedAssetId] ?? [], signalTfRef.current);
           }}
+        />
+
+        {/* v4.0.0 — ماژول‌های تحلیلی جدید: هوش بازار · کیفیت داده · ریسک · آزمایشگاه استراتژی (حفظ ظاهر فعلی) */}
+        <QuantSuite
+          prediction={activePrediction as DecisionOutput | undefined}
+          signals={signals}
+          nowMs={nowMs}
+          serverStats={serverStats}
         />
 
         <SignalHistoryTable
           signals={signals}
           nowMs={nowMs}
           onClearHistory={() => {
-            // v2.9.0 — پاک‌سازی ماندگار: لغو upsert در انتظار + حذف محلی + DELETE گارددار سرور
+            const adminToken = window.prompt('برای پاک‌سازی تاریخچه مشترک، توکن SIGNALS_ADMIN_TOKEN را وارد کنید:');
+            if (!adminToken) return;
             cancelPendingPush();
-            setSignals([]);
             void (async () => {
-              await clearServerSignals();
+              const cleared = await clearServerSignals(adminToken);
+              if (!cleared) {
+                window.alert('پاک‌سازی سرور انجام نشد؛ توکن یا دسترسی را بررسی کنید. تاریخچه محلی حفظ شد.');
+                return;
+              }
+              setSignals([]);
               setServerStats(await fetchServerStats());
             })();
           }}

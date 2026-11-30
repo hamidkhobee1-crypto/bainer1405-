@@ -1,0 +1,10 @@
+{
+  "app": "bainri-apshn-koi-2",
+  "name": "Bainer1405 Quant Oracle",
+  "version": "4.0.0",
+  "built": "2026-12-01",
+  "main_url": "https://bainri-apshn-koi-2.hamid-khobee1.workers.dev",
+  "files": 118,
+  "notes": "v4.0.0: 12-stage decision engine, data quality gate, market regime, MTF confirmation, probability calibration (Platt/Isotonic + Brier/ECE), purged walk-forward, Monte Carlo, net performance, strategy lab, monitoring, FX-only EURUSD settlement, tamper guard, rate limiting, audit log, 420 tests.",
+  "sha256_zip": "see adjacent Bainer1405-Quant-Oracle-v4.0.0.zip.sha256"
+}

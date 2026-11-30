@@ -1,8 +1,9 @@
 import { ASSETS } from '../constants/assets';
-import { AssetId, Candle } from '../types/trading';
+import { AssetId, Candle, SignalPeriod } from '../types/trading';
 
 export interface KlineTickPayload {
   assetId: AssetId;
+  tf: SignalPeriod;
   candle: Candle;
   isClosed: boolean;
   /** تأخیر استریم بر مبنای زمان رویداد سرور بایننس (ms) — برای مانیتورینگ زیر ۱۰۰ms */
@@ -17,9 +18,10 @@ const STREAM_SYMBOL_TO_ASSET: Record<string, AssetId> = ASSETS.reduce(
   {} as Record<string, AssetId>
 );
 
-const COMBINED_STREAMS = ASSETS.map(
-  (item) => `${item.binanceSymbol.toLowerCase()}@kline_5m`
-).join('/');
+const COMBINED_STREAMS = ASSETS.flatMap((item) => [
+  `${item.binanceSymbol.toLowerCase()}@kline_5m`,
+  `${item.binanceSymbol.toLowerCase()}@kline_15m`,
+]).join('/');
 
 const WS_ENDPOINTS = [
   `wss://data-stream.binance.vision/stream?streams=${COMBINED_STREAMS}`,
@@ -75,10 +77,14 @@ export function subscribeBinanceKlineStream(
 
         const assetId = STREAM_SYMBOL_TO_ASSET[sym];
         if (!assetId) return;
+        const interval = (msg?.data?.k as { i?: string } | undefined)?.i;
+        if (interval !== '5m' && interval !== '15m') return;
+        const tf: SignalPeriod = interval;
 
         const eventTime = (msg?.data as { E?: number } | undefined)?.E;
         onTick({
           assetId,
+          tf,
           candle: {
             time: Number(k.t),
             open: Number(k.o),

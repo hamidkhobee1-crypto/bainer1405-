@@ -1,4 +1,7 @@
 import { FIVE_MINUTES_MS } from '../constants/assets';
+import type { SignalPeriod } from '../types/trading';
+
+export const periodMsOf = (tf: SignalPeriod = '5m'): number => tf === '15m' ? 15 * 60_000 : FIVE_MINUTES_MS;
 import { Candle, MarketDataSource, SignalDirection, SignalStatus } from '../types/trading';
 
 /**
@@ -42,15 +45,17 @@ export function pickExactClosedCandle(
   candles: Candle[],
   candleOpenTime: number,
   candleCloseTime: number,
-  nowMs: number
+  nowMs: number,
+  tf: SignalPeriod = '5m'
 ): Candle | undefined {
   if (!Array.isArray(candles) || candles.length === 0) return undefined;
-  const sorted = [...candles].sort((a, b) => a.time - b.time);
+  const periodMs = periodMsOf(tf);
+  const sorted = [...candles].filter((c) => Number.isFinite(c.time) && Number.isFinite(c.open) && Number.isFinite(c.high) && Number.isFinite(c.low) && Number.isFinite(c.close) && Number.isFinite(c.volume) && c.open > 0 && c.close > 0 && c.high >= Math.max(c.open, c.close) && c.low <= Math.min(c.open, c.close)).sort((a, b) => a.time - b.time);
   const exact = sorted.find((c) => isExactCandle(c, candleOpenTime));
   if (!exact) return undefined;
 
   const hasNewerCandle = sorted.some(
-    (c) => c.time >= candleOpenTime + FIVE_MINUTES_MS - SETTLE_TOLERANCE_MS
+    (c) => c.time >= candleOpenTime + periodMs - SETTLE_TOLERANCE_MS
   );
   if (hasNewerCandle || nowMs >= candleCloseTime + REST_FINAL_DELAY_MS) {
     return exact;
@@ -59,24 +64,30 @@ export function pickExactClosedCandle(
 }
 
 /**
- * آخرین راه (فقط پس از ۱۰ دقیقه): نزدیک‌ترین کندل از نظر زمان — نه اولین مورد در آرایه.
- * خروجی باید همیشه با برچسب «تسویه تقریبی» نمایش داده شود.
+ * آخرین راه (فقط پس از ۱۰ دقیقه): فقط اختلاف timestamp کوچک را می‌پذیرد؛
+ * هرگز کندل بازهٔ مجاور را جایگزین نمی‌کند و کندل منتخب باید بسته شده باشد.
  */
 export function pickApproximateCandle(
   candles: Candle[],
-  candleOpenTime: number
+  candleOpenTime: number,
+  tf: SignalPeriod = '5m',
+  nowMs: number = Date.now()
 ): Candle | undefined {
   if (!Array.isArray(candles) || candles.length === 0) return undefined;
+  const periodMs = periodMsOf(tf);
   let best: Candle | undefined;
   let bestDelta = Number.POSITIVE_INFINITY;
   for (const c of candles) {
+    if (!Number.isFinite(c.time) || !Number.isFinite(c.close) || c.close <= 0) continue;
+    if (nowMs < c.time + periodMs + REST_FINAL_DELAY_MS) continue;
     const delta = Math.abs(c.time - candleOpenTime);
     if (delta < bestDelta) {
       bestDelta = delta;
       best = c;
     }
   }
-  if (best && bestDelta <= FIVE_MINUTES_MS) return best;
+  // Approximation may bridge small timestamp drift only; never substitute an adjacent candle.
+  if (best && bestDelta <= Math.min(SETTLE_TOLERANCE_MS * 2, periodMs / 2)) return best;
   return undefined;
 }
 
@@ -107,22 +118,75 @@ export function judgeSignal(
 }
 
 /**
- * کیفیت تسویه بر اساس منبع داده:
- *  - binance_vision / binance → دقیق (همان منبع کندل‌های زنده و ورود)
- *  - yahoo_fx برای EURUSD → دقیق
- *  - cryptocompare یا هر منبع تجمیعی دیگر → تقریبی (قیمت با کارگزاری اختلاف basis دارد)
+ * کیفیت تسویه بر اساس منبع داده (v4.0.0):
+ *  - crypto: binance_vision / binance → دقیق · okx/bybit/cryptocompare → تقریبی
+ *  - EURUSD: فقط منبع FX (fx_provider/yahoo_fx) دقیق است؛ تسویهٔ Binance در خط رسمی
+ *    همین‌طور توسط isSettlementSourceAllowed مسدود می‌شود (برچسب تقریبی برای رکوردهای قدیمی).
  *  - synthetic هرگز نباید برسد (در فراخوان مسدود شده است)
  */
 export function settleQualityForSource(
   assetId: string,
   source: MarketDataSource | undefined
 ): 'exact' | 'approximate' {
-  // EURUSD ورودش از yahoo_fx است؛ تسویه از بایننس (EURUSDT) مبنا دارد → تقریبی
+  if (source === undefined) return 'approximate';
   if (assetId === 'EURUSD') {
-    return source === 'yahoo_fx' ? 'exact' : 'approximate';
+    return source === 'yahoo_fx' || source === 'fx_provider' ? 'exact' : 'approximate';
   }
-  if (source === 'binance_vision' || source === 'binance') return 'exact';
+  if (source === 'binance_vision' || source === 'binance' || source === 'fx_provider') return 'exact';
   return 'approximate';
+}
+
+/**
+ * v4.0.0 — سیاست منبع تسویه (§8 مأموریت): دادهٔ Binance هرگز مرجع رسمی تسویهٔ EURUSD نیست.
+ * EURUSD فقط با منبع FX واقعی (fx_provider/yahoo_fx) رسمی است؛ در نبود آن، تسویه متوقف
+ * می‌ماند (PENDING) — نه تسویهٔ تقریبی با مبناي متفاوت.
+ */
+export type SettlementPolicy = 'fx_required' | 'crypto_exchange';
+
+export const FX_SOURCES: ReadonlySet<string> = new Set(['fx_provider', 'yahoo_fx']);
+
+export function settlementPolicyFor(assetId: string): SettlementPolicy {
+  return assetId === 'EURUSD' ? 'fx_required' : 'crypto_exchange';
+}
+
+export function isSettlementSourceAllowed(assetId: string, source: MarketDataSource | string | undefined): boolean {
+  if (source === 'synthetic') return false;
+  if (settlementPolicyFor(assetId) === 'fx_required') {
+    return source !== undefined && FX_SOURCES.has(String(source));
+  }
+  return source === 'binance_vision' || source === 'binance' || source === 'fx_provider' || source === 'yahoo_fx';
+}
+
+/** یادداشت وضعیت تسویه برای UI — صادقانه، بدون پنهان‌کاری */
+export function settlementBlockNoteFa(assetId: string): string | null {
+  if (settlementPolicyFor(assetId) === 'fx_required') {
+    return 'تسویهٔ EURUSD نیازمند منبع FX معتبر است؛ در نبود آن سیگنال PENDING می‌ماند و تسویه با دادهٔ Binance ممنوع است (v4.0.0)';
+  }
+  return null;
+}
+
+/** رکورد ممیزی تغییر وضعیت تسویه — append-only (§15: نتیجهٔ تسویه‌شده بی‌صدا تغییر نمی‌کند) */
+export interface SettlementAuditEntry {
+  signalId: string;
+  at: number;
+  from: string;
+  to: string;
+  reason: string;
+  actor: string;
+}
+
+export function settlementChangeAudit<T extends { id: string; status: SignalStatus }>(
+  rec: T,
+  to: SignalStatus,
+  reason: string,
+  actor: string
+): SettlementAuditEntry | null {
+  if (rec.status === to) return null;
+  if (rec.status !== 'PENDING' && rec.status !== to) {
+    // تغییر وضعیتِ رکورد تسویه‌شده فقط با ممیزی صریح مجاز است
+    return { signalId: rec.id, at: Date.now(), from: rec.status, to, reason, actor };
+  }
+  return { signalId: rec.id, at: Date.now(), from: rec.status, to, reason, actor };
 }
 
 /**

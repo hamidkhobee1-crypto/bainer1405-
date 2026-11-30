@@ -38,6 +38,7 @@ const SOURCE_LABELS: Record<MarketDataSource, string> = {
   binance: 'بایننس اسپات (زنده)',
   okx: 'اوکی‌ایکس (پشتیبان)',
   bybit: 'بای‌بیت (پشتیبان)',
+  fx_provider: 'منبع FX معتبر',
   yahoo_fx: 'نرخ زنده فارکس (Yahoo FX)',
   cryptocompare: 'کریپتوکامپر (پشتیبان)',
   synthetic: 'شبیه‌ساز آفلاین',
