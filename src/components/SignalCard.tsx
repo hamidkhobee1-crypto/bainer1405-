@@ -96,6 +96,14 @@ export function SignalCard({
     ? 'bg-rose-500'
     : 'bg-amber-500';
 
+  // v2.14.0 — موتور می‌تواند اطمینان بالاتر از ۸۶ بدهد (مشاهدهٔ زندهٔ ۹۲٪)؛
+  // درصدهای سنج به بازهٔ [۰,۱۰۰] گیره می‌خورند تا هیچ‌وقت از قالب کارت بیرون نزنند
+  // (ریشهٔ باگ «نمودار از قالب بیرون زد»: width = (conf−50)/36 با conf=۹۲ → ۱۱۶٪)
+  const meterPct = Math.min(100, Math.max(0, ((prediction.confidence - 50) / 36) * 100));
+  const thresholdPct = prediction.thresholdInfo
+    ? Math.min(100, Math.max(0, ((prediction.thresholdInfo.effectiveThreshold - 50) / 36) * 100))
+    : null;
+
   // v2.5.0 — همهٔ اعداد نمایشی فارسی‌اند (فقط لایهٔ نمایش؛ محاسبات دست‌نخورده)
   const formatNum = (val: number) => faPrice(val, asset.decimals);
   const tf: SignalPeriod = prediction.tf ?? signalTf ?? '5m';
@@ -233,7 +241,7 @@ export function SignalCard({
           </div>
           <div className="relative h-1.5 w-full overflow-visible rounded-full bg-slate-800">
             <div
-              style={{ width: `${((prediction.confidence - 50) / 36) * 100}%` }}
+              style={{ width: `${meterPct}%` }}
               className={`h-full rounded-full transition-all duration-300 ${meterBg}`}
             />
             {/* نشانگر آستانهٔ مؤثر روی خط سنج */}
@@ -241,7 +249,7 @@ export function SignalCard({
               <div
                 className="absolute top-[-3px] h-[12px] w-[2px] rounded-full bg-slate-500"
                 style={{
-                  right: `${100 - ((prediction.thresholdInfo.effectiveThreshold - 50) / 36) * 100}%`,
+                  right: `${100 - (thresholdPct ?? 0)}%`,
                 }}
                 title={`آستانهٔ صدور سیگنال: ${faDigits(prediction.thresholdInfo.effectiveThreshold)}٪`}
               />

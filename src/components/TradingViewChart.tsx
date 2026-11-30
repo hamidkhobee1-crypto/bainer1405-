@@ -153,6 +153,7 @@ export function TradingViewChart({
           remainingSeconds={remainingSeconds}
           periodMs={signalPeriodMs}
           showOverlay={showTvOverlay}
+          tfLabel={tfLabelFa}
         />
       )}
 

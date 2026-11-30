@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Clock, Crosshair, Layers, Target, TrendingDown, TrendingUp } from 'lucide-react';
 import { AssetConfig, Candle, QuantPrediction } from '../types/trading';
 import { faDigits, faPercent, faPrice } from '../utils/fa';
+import { computeBollingerSeries } from '../utils/bollinger';
 
 interface QuantPredictionChartProps {
   asset: AssetConfig;
@@ -20,22 +21,6 @@ interface QuantPredictionChartProps {
   timerSynced?: boolean;
   /** v2.6.0 — یادداشت صادقانه وقتی پریود سیگنال با تایم‌فریم چارت یکی نیست */
   simNote?: string;
-}
-
-function computeBollingerSeries(candles: Candle[], period = 20, mult = 2.2) {
-  return candles.map((_, idx) => {
-    const start = Math.max(0, idx - period + 1);
-    const slice = candles.slice(start, idx + 1);
-    const mean = slice.reduce((acc, c) => acc + c.close, 0) / slice.length;
-    const variance =
-      slice.reduce((acc, c) => acc + Math.pow(c.close - mean, 2), 0) / slice.length;
-    const std = Math.sqrt(variance);
-    return {
-      basis: mean,
-      upper: mean + mult * std,
-      lower: mean - mult * std,
-    };
-  });
 }
 
 function computeATR14Value(candles: Candle[]): number {

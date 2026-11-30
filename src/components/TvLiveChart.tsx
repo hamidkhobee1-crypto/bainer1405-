@@ -1,5 +1,5 @@
 /**
- * TvLiveChart.tsx — چارت زندهٔ TradingView با پوشش دقیق پیش‌بینی (v2.13.0)
+ * TvLiveChart.tsx — چارت زندهٔ TradingView با پوشش دقیق پیش‌بینی (v2.14.0)
  *
  * ریشهٔ حقیقی «چیزی روی چارت تریدینگ‌ویو نیست»: ویجت embed داخل iframe بسته
  * رندر می‌شود و مقیاس قیمت را لو نمی‌دهد؛ بنابراین هیچ اورلی روی کندل‌های آن
@@ -22,6 +22,15 @@
  *     کندل شبحِ خالیِ خط‌چین (بدنه = جعبهٔ عدم‌قطعیت، بدون هیچ جهت)، خط میانی
  *     خط‌چین «بدون جهت»، و پنل دومِ نشان روی چارت با عامل WAIT و اعداد دقیق.
  *
+ * v2.14.0 — «دقیقاً مثل چارت دوم»: همان المان‌های QuantPredictionChart روی
+ *  موتور رسم lightweight-charts:
+ *   · باند بولینگر BB (20, 2.2) روی خود چارت (ریاضیات مشترک utils/bollinger.ts)
+ *   · نوار اطلاعات بالا-چپ: نماد · تایم‌فریم | BB (20, 2.2) · Target
+ *   · جداکنندهٔ نقطه‌چین «بازار واقعی | پروژکشن فرضی»
+ *   · خط اتصال نقطه‌چین از کندل شبح تا نشان پیش‌بینی
+ *   · متن «کندل بعدی (+۵m) · فرضی» زیر ناحیهٔ هدف — همان متن چارت دوم
+ *   · تیک زندهٔ کندل آخر + آخرین نقطهٔ BB بین بسته‌شدن کندل‌ها
+ *
  * صداقت (خط قرمز): جهت و اطمینان فقط از خروجی رسمی موتور می‌آید؛ در WAIT
  * مخروط خنثی/متقارن است، خط هدف رسم نمی‌شود و نشان با رنگ کهربایی می‌گوید
  * «سیگنال صادر نشد». هیچ سیگنالی ساختگی ترسیم نمی‌شود.
@@ -36,12 +45,14 @@ import {
   type IChartApi,
   type IPriceLine,
   type ISeriesApi,
+  type LineData,
   type UTCTimestamp,
   type AutoscaleInfoProvider,
 } from 'lightweight-charts';
-import { BarChart3 } from 'lucide-react';
+import { BarChart3, Crosshair, Layers, Target } from 'lucide-react';
 import { AssetConfig, Candle, QuantPrediction } from '../types/trading';
 import { computeProjection, type ProjectionResult } from '../utils/projection';
+import { computeBollingerSeries, type BollingerPoint } from '../utils/bollinger';
 import { describeWaitFactor } from '../utils/waitReason';
 import { faDigits } from '../utils/fa';
 
@@ -55,6 +66,8 @@ interface TvLiveChartProps {
   periodMs: number;
   /** سوییچ «پوشش پیش‌بینی» کاربر */
   showOverlay: boolean;
+  /** v2.14.0 — برچسب تایم‌فریم در نوار اطلاعات چارت (مطابق چارت دوم) */
+  tfLabel?: string;
 }
 
 /** حداکثر کندل رندرشده — خوانایی مطابق مرجع (~۶۰ بار قابل‌مشاهده) */
@@ -95,6 +108,7 @@ export function TvLiveChart({
   remainingSeconds,
   periodMs,
   showOverlay,
+  tfLabel = '۵m',
 }: TvLiveChartProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -102,6 +116,9 @@ export function TvLiveChart({
   const seriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
   const entryLineRef = useRef<IPriceLine | null>(null);
   const targetLineRef = useRef<IPriceLine | null>(null);
+  const bbUpperRef = useRef<ISeriesApi<'Line'> | null>(null);
+  const bbBasisRef = useRef<ISeriesApi<'Line'> | null>(null);
+  const bbLowerRef = useRef<ISeriesApi<'Line'> | null>(null);
   const atRealtimeEdgeRef = useRef<boolean>(true);
   const barCountRef = useRef<number>(0);
   const projZoneRef = useRef<{ min: number; max: number } | null>(null);
@@ -246,6 +263,30 @@ export function TvLiveChart({
     chartRef.current = chart;
     seriesRef.current = series;
 
+    // v2.14.0 — باند بولینگر BB (20, 2.2) مطابق «چارت دوم»: باند بالا/پایین
+    // آبی + مبنای خط‌چین، با همان ریاضیات مشترک (utils/bollinger.ts)
+    const bbQuiet = {
+      lastValueVisible: false,
+      priceLineVisible: false,
+      crosshairMarkerVisible: false,
+    } as const;
+    bbBasisRef.current = chart.addLineSeries({
+      color: 'rgba(59, 130, 246, 0.45)',
+      lineWidth: 1,
+      lineStyle: LineStyle.Dashed,
+      ...bbQuiet,
+    });
+    bbUpperRef.current = chart.addLineSeries({
+      color: 'rgba(59, 130, 246, 0.72)',
+      lineWidth: 1,
+      ...bbQuiet,
+    });
+    bbLowerRef.current = chart.addLineSeries({
+      color: 'rgba(59, 130, 246, 0.72)',
+      lineWidth: 1,
+      ...bbQuiet,
+    });
+
     const ts = chart.timeScale();
     const onRange = (range: { from: number; to: number } | null) => {
       if (!range) return;
@@ -257,6 +298,9 @@ export function TvLiveChart({
       ts.unsubscribeVisibleLogicalRangeChange(onRange);
       entryLineRef.current = null;
       targetLineRef.current = null;
+      bbUpperRef.current = null;
+      bbBasisRef.current = null;
+      bbLowerRef.current = null;
       chartRef.current = null;
       seriesRef.current = null;
       chart.remove();
@@ -289,6 +333,52 @@ export function TvLiveChart({
     // dataSig تنها سیگنال تغییر واقعی داده است (کندل جدید/دارایی/تایم‌فریم)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dataSig, asset.id]);
+
+  // ── باند بولینگر BB (20, 2.2) — همان المان چارت دوم (v2.14.0) ─────────
+  useEffect(() => {
+    const u = bbUpperRef.current;
+    const basis = bbBasisRef.current;
+    const lo = bbLowerRef.current;
+    if (!u || !basis || !lo || mergedCandles.length < 2) return;
+
+    const bbAll = computeBollingerSeries(mergedCandles, 20, 2.2);
+    const bbVis = bbAll.slice(-MAX_BARS);
+    const toLine = (pick: (p: BollingerPoint) => number): LineData<UTCTimestamp>[] =>
+      bbVis.map((pt, i) => ({
+        time: Math.floor(visibleCandles[i].time / 1000) as UTCTimestamp,
+        value: pick(pt),
+      }));
+
+    u.setData(toLine((p) => p.upper));
+    basis.setData(toLine((p) => p.basis));
+    lo.setData(toLine((p) => p.lower));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dataSig, asset.id]);
+
+  // تیک زندهٔ بین‌کنندلی: کندل آخر + آخرین نقطهٔ BB بدون setData کامل (v2.14.0)
+  useEffect(() => {
+    if (!liveCandle || mergedCandles.length === 0) return;
+    const series = seriesRef.current;
+    if (!series) return;
+    const last = mergedCandles[mergedCandles.length - 1];
+    series.update(toBar(last));
+
+    const u = bbUpperRef.current;
+    const basis = bbBasisRef.current;
+    const lo = bbLowerRef.current;
+    if (u && basis && lo && mergedCandles.length >= 2) {
+      const win = mergedCandles.slice(-20);
+      const mean = win.reduce((acc, cx) => acc + cx.close, 0) / win.length;
+      const std = Math.sqrt(
+        win.reduce((acc, cx) => acc + Math.pow(cx.close - mean, 2), 0) / win.length
+      );
+      const t = Math.floor(last.time / 1000) as UTCTimestamp;
+      u.update({ time: t, value: mean + 2.2 * std });
+      basis.update({ time: t, value: mean });
+      lo.update({ time: t, value: mean - 2.2 * std });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveCandle]);
 
   // ── خطوط قیمت ورود/هدف (با تگ محور راست) ─────────────────────────────────
   useEffect(() => {
@@ -477,6 +567,32 @@ export function TvLiveChart({
         ctx.setLineDash([]);
       }
 
+      // ۱-ت v2.14.0 — جداکنندهٔ نقطه‌چین «بازار واقعی | پروژکشن فرضی» (چارت دوم)
+      const xDiv = xLast + barSpacing * 0.9;
+      ctx.beginPath();
+      ctx.moveTo(xDiv, 10);
+      ctx.lineTo(xDiv, height - 30);
+      ctx.setLineDash([2, 4]);
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.18)';
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // ۱-ج v2.14.0 — خط اتصال نقطه‌چین از کندل شبح تا نشان پیش‌بینی + نقطهٔ لنگر
+      const anchorY = Math.min(yHigh, yZoneTop - 6) - 6;
+      ctx.beginPath();
+      ctx.moveTo(xGhost, anchorY);
+      ctx.lineTo(xGhost, 74);
+      ctx.setLineDash([3, 3]);
+      ctx.lineWidth = 1.25;
+      ctx.strokeStyle = `rgba(${colors.main}, ${0.6 * breathWave})`;
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.arc(xGhost, anchorY, 2.6, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(${colors.core}, 0.95)`;
+      ctx.fill();
+
       // ۲) باند عمودی کندل شبح (ناحیهٔ هدفِ زمانی)
       ctx.beginPath();
       ctx.rect(bandL, yZoneTop - 6, bandW, yZoneBot - yZoneTop + 12);
@@ -561,6 +677,18 @@ export function TvLiveChart({
         ctx.lineWidth = 1.1;
         ctx.stroke();
       }
+
+      // ۴-ب v2.14.0 — متن پیش‌بینی کنار کندل شبح: «کندل بعدی (+۵m) · فرضی»
+      // (همان متن چارت دوم — بالای ناحیهٔ هدف می‌نشیند تا زیر HUD پایین چارت دفن نشود)
+      const horizonMin = Math.max(1, Math.round(periodMs / 60_000));
+      ctx.direction = 'rtl';
+      ctx.font = '600 10.5px Vazirmatn, Tahoma, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = `rgba(${colors.main}, ${0.92 * breathWave})`;
+      const labelY = Math.max(84, yZoneTop - 16);
+      ctx.fillText(`کندل بعدی (+${faDigits(horizonMin)}m) · فرضی`, xGhost, labelY);
+      ctx.direction = 'ltr';
+      ctx.textAlign = 'start';
 
       // ۵) حلقهٔ پیشرفت دور لنگر ورود
       ctx.beginPath();
@@ -653,6 +781,31 @@ export function TvLiveChart({
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 z-20 h-full w-full"
       />
+
+      {/* v2.14.0 — نوار اطلاعات بالا-چپ: همان المان چارت دوم (نماد · TF | BB · Target) */}
+      <div
+        dir="ltr"
+        className="pointer-events-none absolute left-3 top-3 z-30 flex max-w-[58%] flex-wrap items-center gap-2.5 rounded-lg border border-[#1E293B] bg-[#090D16]/90 px-3 py-1.5 font-mono text-[11px] backdrop-blur-md"
+      >
+        <Crosshair className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+        <span className="whitespace-nowrap font-semibold text-slate-200">
+          {asset.label} · {tfLabel}
+        </span>
+        <span className="text-slate-600" aria-hidden="true">|</span>
+        <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-blue-400/90">
+          <Layers className="h-3.5 w-3.5" />
+          <span>BB (20, 2.2)</span>
+        </span>
+        {showOverlay && projection && (
+          <>
+            <span className="text-slate-600" aria-hidden="true">·</span>
+            <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-slate-300">
+              <Target className="h-3.5 w-3.5 text-slate-400" />
+              <span>Target {projection.targetPriceLabel}</span>
+            </span>
+          </>
+        )}
+      </div>
 
       {(activeSignal || waitSignal) && (
         <div className="pointer-events-none absolute right-3 top-3 z-30 flex flex-col items-end gap-1.5">
