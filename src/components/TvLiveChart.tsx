@@ -1,5 +1,5 @@
 /**
- * TvLiveChart.tsx — چارت زندهٔ TradingView با پوشش دقیق پیش‌بینی (v2.12.0)
+ * TvLiveChart.tsx — چارت زندهٔ TradingView با پوشش دقیق پیش‌بینی (v2.13.0)
  *
  * ریشهٔ حقیقی «چیزی روی چارت تریدینگ‌ویو نیست»: ویجت embed داخل iframe بسته
  * رندر می‌شود و مقیاس قیمت را لو نمی‌دهد؛ بنابراین هیچ اورلی روی کندل‌های آن
@@ -11,6 +11,16 @@
  *   · بادبزن پروژکشن از آخرین کندل تا باند کندل شبح
  *   · مسیر نقطه‌های درخشان تا هدف
  *   · خطوط قیمت ورود/هدف با تگ محور سمت راست
+ *
+ * v2.13.0 — دو اصلاح ریشه‌ای:
+ *  ۱) حلقهٔ رسم «نامیرا» شد: در تب‌های دیرینه اگر حتی یک فریم مختصات null
+ *     برمی‌گشت (لحظهٔ تعویض کندل/دارایی، تعویض سشن، reduced-motion)، حلقهٔ RAF
+ *     برای همیشه می‌مرد و کاربر عملاً «هیچ‌چیز روی چارت» می‌دید. اکنون هر
+ *     شکست → retry کم‌بسامد + watchdog هر ۲.۵s + بیدارسازی روی تغییر
+ *     پروژکسیون/visibility — پوشش دیگر به هیچ شرایطی نمی‌میرد.
+ *  ۲) پروژکسیون WAIT صادق ولی «پیدا» شد: مخروط متقارن پهن‌تر و پررنگ‌تر،
+ *     کندل شبحِ خالیِ خط‌چین (بدنه = جعبهٔ عدم‌قطعیت، بدون هیچ جهت)، خط میانی
+ *     خط‌چین «بدون جهت»، و پنل دومِ نشان روی چارت با عامل WAIT و اعداد دقیق.
  *
  * صداقت (خط قرمز): جهت و اطمینان فقط از خروجی رسمی موتور می‌آید؛ در WAIT
  * مخروط خنثی/متقارن است، خط هدف رسم نمی‌شود و نشان با رنگ کهربایی می‌گوید
@@ -33,6 +43,7 @@ import { BarChart3 } from 'lucide-react';
 import { AssetConfig, Candle, QuantPrediction } from '../types/trading';
 import { computeProjection, type ProjectionResult } from '../utils/projection';
 import { describeWaitFactor } from '../utils/waitReason';
+import { faDigits } from '../utils/fa';
 
 interface TvLiveChartProps {
   asset: AssetConfig;
@@ -49,6 +60,9 @@ interface TvLiveChartProps {
 /** حداکثر کندل رندرشده — خوانایی مطابق مرجع (~۶۰ بار قابل‌مشاهده) */
 const MAX_BARS = 110;
 const RIGHT_OFFSET_BARS = 9;
+/** فاصلهٔ کندل شبح از آخرین کندل (بر حسب بار) — v2.13.0: پهن‌تر تا بادبزن نفس بکشد */
+const GHOST_OFFSET_BARS = 2.6;
+const GHOST_BAND_BARS = 2.2;
 
 function toBar(c: Candle): CandlestickData<UTCTimestamp> {
   return {
@@ -132,6 +146,11 @@ export function TvLiveChart({
 
   const overlayOn = showOverlay && prediction != null;
 
+  // v2.13.0 — امضای پروژکسیون: هر تغییر جهت/اعداد → بیدارسازی حلقهٔ رسم
+  const projectionSig = projection
+    ? `${projection.direction}|${projection.open}|${projection.targetClose}`
+    : '';
+
   useEffect(() => {
     projRef.current = projection;
   }, [projection]);
@@ -153,6 +172,11 @@ export function TvLiveChart({
     if (overlayOn && wakeLoopRef.current) wakeLoopRef.current();
     if (!overlayOn) signatureRef.current = '';
   }, [overlayOn]);
+
+  // v2.13.0 — تغییر پروژکسیون (WAIT→CALL→WAIT، اعداد جدید) → حلقه بیدار می‌شود
+  useEffect(() => {
+    if (projectionSig && overlayOn && wakeLoopRef.current) wakeLoopRef.current();
+  }, [projectionSig, overlayOn]);
 
   useEffect(() => {
     remainingRef.current = remainingSeconds;
@@ -312,9 +336,20 @@ export function TvLiveChart({
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     let rafId = 0;
     let isRunning = false;
+    let retryTimer: number | null = null;
     let width = 0;
     let height = 0;
     let lastTs = performance.now();
+
+    // v2.13.0 — هر شکست گذرا (مختصات null، تعویض کندل/دارایی، سشن) فقط
+    // حلقه را کم‌بسامد دوباره روشن می‌کند؛ دیگر هیچ‌وقت برای همیشه نمی‌میرد
+    const scheduleRetry = () => {
+      if (retryTimer !== null) return;
+      retryTimer = window.setTimeout(() => {
+        retryTimer = null;
+        if (overlayOnRef.current) startLoop();
+      }, 320);
+    };
 
     const updateSize = () => {
       const rect = canvas.getBoundingClientRect();
@@ -362,8 +397,8 @@ export function TvLiveChart({
       const series = seriesRef.current;
       const live = visibleRef.current;
       if (!proj || !chart || !series || live.length < 2) {
-        if (!reducedMotion) rafId = requestAnimationFrame(drawFrame);
-        else isRunning = false;
+        isRunning = false;
+        scheduleRetry();
         return;
       }
 
@@ -389,8 +424,8 @@ export function TvLiveChart({
         yZoneTop == null ||
         yZoneBot == null
       ) {
-        if (!reducedMotion) rafId = requestAnimationFrame(drawFrame);
-        else isRunning = false;
+        isRunning = false;
+        scheduleRetry();
         return;
       }
 
@@ -409,8 +444,8 @@ export function TvLiveChart({
         ? 0.88
         : 0.65 + 0.35 * (0.5 + 0.5 * Math.sin(tSec * (isFinal15 ? 4.4 : 2.4)));
 
-      const xGhost = xLast + barSpacing * 1.35;
-      const bandW = barSpacing * 2.1;
+      const xGhost = xLast + barSpacing * GHOST_OFFSET_BARS;
+      const bandW = barSpacing * GHOST_BAND_BARS;
       const bandL = xGhost - bandW / 2;
       const bandR = xGhost + bandW / 2;
 
@@ -419,9 +454,9 @@ export function TvLiveChart({
 
       // ۱) بادبزن پروژکشن — از لنگر ورود تا باند شبح، مطابق مرجع کاربر
       const coneGrad = ctx.createLinearGradient(xLast, 0, xGhost, 0);
-      coneGrad.addColorStop(0, `rgba(${colors.main}, 0.02)`);
-      coneGrad.addColorStop(0.55, `rgba(${colors.main}, 0.09)`);
-      coneGrad.addColorStop(1, `rgba(${colors.main}, 0.16)`);
+      coneGrad.addColorStop(0, `rgba(${colors.main}, 0.05)`);
+      coneGrad.addColorStop(0.55, `rgba(${colors.main}, 0.12)`);
+      coneGrad.addColorStop(1, `rgba(${colors.main}, 0.22)`);
       ctx.beginPath();
       ctx.moveTo(xLast, yEntry);
       ctx.lineTo(xGhost, yHigh);
@@ -429,6 +464,18 @@ export function TvLiveChart({
       ctx.closePath();
       ctx.fillStyle = coneGrad;
       ctx.fill();
+
+      // ۱-ب) WAIT — خط میانی خط‌چین: مسیر بی‌جهت، قرینهٔ کامل بالا/پایین
+      if (proj.direction === 'WAIT') {
+        ctx.beginPath();
+        ctx.moveTo(xLast, yEntry);
+        ctx.lineTo(bandR, yEntry);
+        ctx.setLineDash([5, 5]);
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = `rgba(${colors.main}, ${0.55 * breathWave})`;
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
 
       // ۲) باند عمودی کندل شبح (ناحیهٔ هدفِ زمانی)
       ctx.beginPath();
@@ -481,7 +528,8 @@ export function TvLiveChart({
       }
       ctx.shadowBlur = 0;
 
-      // ۴) کندل شبح: فتیلهٔ پروژکشن + بدنهٔ ورود→هدف
+      // ۴) کندل شبح: فتیلهٔ پروژکشن + بدنه — در WAIT بدنه = جعبهٔ خط‌چینِ خالی
+      //    (بدون هیچ ادعای جهتی؛ فقط ناحیهٔ عدم‌قطعیت متقارن)
       const bodyW = Math.max(4, barSpacing * 0.62);
       ctx.beginPath();
       ctx.moveTo(xGhost, yHigh);
@@ -489,15 +537,30 @@ export function TvLiveChart({
       ctx.strokeStyle = `rgba(${colors.main}, ${0.85 * breathWave})`;
       ctx.lineWidth = 1.4;
       ctx.stroke();
-      const bodyTop = Math.min(yEntry, yTarget);
-      const bodyH = Math.max(2.5, Math.abs(yTarget - yEntry));
+      const isWaitBody = proj.direction === 'WAIT';
+      const bodyTop = isWaitBody
+        ? yEntry - Math.max(2, (yHigh - yLow) * 0.09)
+        : Math.min(yEntry, yTarget);
+      const bodyH = isWaitBody
+        ? Math.max(4, (yHigh - yLow) * 0.18)
+        : Math.max(2.5, Math.abs(yTarget - yEntry));
       ctx.beginPath();
       ctx.roundRect(xGhost - bodyW / 2, bodyTop, bodyW, bodyH, 2);
-      ctx.fillStyle = `rgba(${colors.main}, ${0.32 * breathWave})`;
-      ctx.fill();
-      ctx.strokeStyle = `rgba(${colors.core}, ${0.92 * breathWave})`;
-      ctx.lineWidth = 1.1;
-      ctx.stroke();
+      if (isWaitBody) {
+        ctx.fillStyle = `rgba(${colors.main}, ${0.10 * breathWave})`;
+        ctx.fill();
+        ctx.setLineDash([3, 3]);
+        ctx.strokeStyle = `rgba(${colors.core}, ${0.9 * breathWave})`;
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+        ctx.setLineDash([]);
+      } else {
+        ctx.fillStyle = `rgba(${colors.main}, ${0.32 * breathWave})`;
+        ctx.fill();
+        ctx.strokeStyle = `rgba(${colors.core}, ${0.92 * breathWave})`;
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+      }
 
       // ۵) حلقهٔ پیشرفت دور لنگر ورود
       ctx.beginPath();
@@ -536,10 +599,26 @@ export function TvLiveChart({
     wakeLoopRef.current = startLoop;
     startLoop();
 
+    // v2.13.0 — watchdog: اگر حلقه به هر دلیل درگذشته باشد هر ۲.۵s روشن می‌شود؛
+    // در reduced-motion همین تایمر تصویر ثابت را با تایمر شمارش تازه می‌کند
+    const watchdogId = window.setInterval(() => {
+      if (overlayOnRef.current) startLoop();
+    }, 2500);
+    const onVisibility = () => {
+      if (!document.hidden && overlayOnRef.current) startLoop();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
     return () => {
       wakeLoopRef.current = null;
       isRunning = false;
       cancelAnimationFrame(rafId);
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      window.clearInterval(watchdogId);
+      document.removeEventListener('visibilitychange', onVisibility);
       resizeObserver.disconnect();
       ctx.clearRect(0, 0, width, height);
     };
@@ -609,17 +688,39 @@ export function TvLiveChart({
             </>
           )}
           {waitSignal && prediction && (
-            <div className="flex max-w-[85%] items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/12 px-2.5 py-1.5 text-[11px] font-bold text-amber-300 shadow-lg backdrop-blur-md">
-              <BarChart3 className="h-3.5 w-3.5 shrink-0" />
-              <span>WAIT — سیگنال صادر نشد · {waitSignal.short}</span>
-              <span
-                dir="ltr"
-                className={`rounded bg-black/40 px-1.5 py-0.5 font-mono tabular-nums ${
-                  isFinal15 ? 'text-rose-300' : 'text-slate-200'
-                }`}
-              >
-                {clock}
-              </span>
+            <div className="max-w-[92%] rounded-lg border border-amber-400/50 bg-amber-500/15 px-3 py-2 shadow-lg backdrop-blur-md">
+              <div className="flex items-center justify-end gap-2">
+                <BarChart3 className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                <span className="text-[12px] font-bold text-amber-200">
+                  انتظار WAIT — سیگنال صادر نشد
+                </span>
+                <span
+                  dir="ltr"
+                  className={`rounded bg-black/40 px-1.5 py-0.5 font-mono text-[11px] tabular-nums ${
+                    isFinal15 ? 'text-rose-300' : 'text-slate-200'
+                  }`}
+                >
+                  {clock}
+                </span>
+              </div>
+              <div className="mt-1 flex flex-wrap items-center justify-end gap-x-2.5 gap-y-0.5 border-t border-amber-400/25 pt-1">
+                <span className="text-[11px] font-semibold text-amber-300/95">
+                  {waitSignal.short} · نزدیکی {faDigits(Math.round(waitSignal.closeness * 100))}٪
+                </span>
+                {prediction.thresholdInfo && (
+                  <span
+                    dir="ltr"
+                    className="font-mono text-[10px] tabular-nums text-amber-200/70"
+                  >
+                    conf {faDigits(prediction.thresholdInfo.confidence)}% · min{' '}
+                    {faDigits(prediction.thresholdInfo.minConfRequired)}% · layers{' '}
+                    {faDigits(prediction.thresholdInfo.alignedLayers)}/
+                    {faDigits(prediction.thresholdInfo.minLayersRequired)} · edge{' '}
+                    {faDigits(prediction.thresholdInfo.scoreDiff)}/
+                    {faDigits(prediction.thresholdInfo.minEdgeRequired)}
+                  </span>
+                )}
+              </div>
             </div>
           )}
         </div>
