@@ -202,11 +202,12 @@ async function auditLog(env: Env, actor: string, action: string, detail: string,
 // ---------------------------------------------------------------------------
 // کندل‌ها — با پارامتر تایم‌فریم
 // ---------------------------------------------------------------------------
-async function fetchBinanceKlines(symbol: string, tf: keyof typeof TF_MAP): Promise<Candle[]> {
+async function fetchBinanceKlines(symbol: string, tf: keyof typeof TF_MAP, bars = 220): Promise<Candle[]> {
   const cfg = TF_MAP[tf];
+  const n = Math.min(1000, Math.max(30, Math.floor(bars))); // سقف API بینس = ۱۰۰۰
   const endpoints = [
-    `https://data-api.binance.vision/api/v3/klines?symbol=${encodeURIComponent(symbol)}&interval=${cfg.binance}&limit=220`,
-    `https://api.binance.com/api/v3/klines?symbol=${encodeURIComponent(symbol)}&interval=${cfg.binance}&limit=220`,
+    `https://data-api.binance.vision/api/v3/klines?symbol=${encodeURIComponent(symbol)}&interval=${cfg.binance}&limit=${n}`,
+    `https://api.binance.com/api/v3/klines?symbol=${encodeURIComponent(symbol)}&interval=${cfg.binance}&limit=${n}`,
   ];
   const diag: string[] = [];
   for (const url of endpoints) {
@@ -242,9 +243,10 @@ async function fetchBinanceKlines(symbol: string, tf: keyof typeof TF_MAP): Prom
 /** diagnosing از آخرین تلاش‌ها (برای ?debug=1) */
 const workerDiag: Record<string, string[]> = {};
 
-async function fetchOkxKlines(instId: string, tf: keyof typeof TF_MAP): Promise<Candle[]> {
+async function fetchOkxKlines(instId: string, tf: keyof typeof TF_MAP, bars = 220): Promise<Candle[]> {
   const cfg = TF_MAP[tf];
-  const url = `https://www.okx.com/api/v5/market/candles?instId=${encodeURIComponent(instId)}&bar=${cfg.okx}&limit=220`;
+  const n = Math.min(300, Math.max(30, Math.floor(bars))); // سقف API اوکس = ۳۰۰
+  const url = `https://www.okx.com/api/v5/market/candles?instId=${encodeURIComponent(instId)}&bar=${cfg.okx}&limit=${n}`;
   const res = await fetch(url, {
     headers: { Accept: 'application/json', 'User-Agent': 'QuantOracle/2.0' },
     signal: AbortSignal.timeout(4500),
@@ -271,9 +273,10 @@ async function fetchOkxKlines(instId: string, tf: keyof typeof TF_MAP): Promise<
     .reverse();
 }
 
-async function fetchBybitKlines(symbol: string, tf: keyof typeof TF_MAP): Promise<Candle[]> {
+async function fetchBybitKlines(symbol: string, tf: keyof typeof TF_MAP, bars = 220): Promise<Candle[]> {
+  const n = Math.min(1000, Math.max(30, Math.floor(bars))); // سقف API بای‌بیت = ۱۰۰۰
   const cfg = TF_MAP[tf];
-  const url = `https://api.bybit.com/v5/market/kline?category=spot&symbol=${encodeURIComponent(symbol)}&interval=${cfg.bybit}&limit=220`;
+  const url = `https://api.bybit.com/v5/market/kline?category=spot&symbol=${encodeURIComponent(symbol)}&interval=${cfg.bybit}&limit=${n}`;
   const res = await fetch(url, {
     headers: { Accept: 'application/json', 'User-Agent': 'QuantOracle/2.0' },
     signal: AbortSignal.timeout(4500),
@@ -302,18 +305,19 @@ async function fetchBybitKlines(symbol: string, tf: keyof typeof TF_MAP): Promis
 async function fetchKlinesChain(
   symbol: string,
   instId: string,
-  tf: keyof typeof TF_MAP
+  tf: keyof typeof TF_MAP,
+  bars = 220
 ): Promise<{ candles: Candle[]; source: string; diag?: string[] }> {
   const attempt = async (): Promise<{ candles: Candle[]; source: string; diag?: string[] }> => {
     try {
-      return { candles: await fetchBinanceKlines(symbol, tf), source: 'binance_vision' };
+      return { candles: await fetchBinanceKlines(symbol, tf, bars), source: 'binance_vision' };
     } catch (binanceErr) {
       try {
-        return { candles: await fetchOkxKlines(instId, tf), source: 'okx' };
+        return { candles: await fetchOkxKlines(instId, tf, bars), source: 'okx' };
       } catch (okxErr) {
         try {
           return {
-            candles: await fetchBybitKlines(symbol, tf),
+            candles: await fetchBybitKlines(symbol, tf, bars),
             source: 'bybit',
             diag: [`okx:${(okxErr as Error).message}`],
           };
@@ -635,12 +639,13 @@ function parseFxTime(dt: string): number {
   return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6] ?? 0));
 }
 
-async function fetchFxKlines(env: Env, tf: keyof typeof TF_MAP): Promise<Candle[]> {
+async function fetchFxKlines(env: Env, tf: keyof typeof TF_MAP, bars = 220): Promise<Candle[]> {
   const key = env.TWELVEDATA_API_KEY;
   if (!key) throw new Error('FX source not configured (TWELVEDATA_API_KEY)');
   if (tf !== '1m' && tf !== '5m' && tf !== '15m' && tf !== '1h') throw new Error('unsupported FX timeframe');
   const interval = tf === '1m' ? '1min' : tf === '5m' ? '5min' : tf === '15m' ? '15min' : '1h';
-  const url = `https://api.twelvedata.com/time_series?symbol=EUR/USD&interval=${interval}&outputsize=220&apikey=${encodeURIComponent(key)}`;
+  const n = Math.min(5000, Math.max(30, Math.floor(bars))); // سقف عملی TwelveData
+  const url = `https://api.twelvedata.com/time_series?symbol=EUR/USD&interval=${interval}&outputsize=${n}&apikey=${encodeURIComponent(key)}`;
   const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
   if (!res.ok) throw new Error(`FX HTTP ${res.status}`);
   const payload = (await res.json()) as {
@@ -1252,8 +1257,8 @@ const worker: Handler = {
         const tfKey = (['5m', '15m'].includes(body.tf ?? '') ? body.tf : '5m') as keyof typeof TF_MAP;
         const binanceSymbol = isFxAsset(symbol) ? null : BINANCE_SYMBOLS[symbol];
         const candles = isFxAsset(symbol)
-          ? await fetchFxKlines(env, tfKey)
-          : (await fetchKlinesChain(binanceSymbol!, binanceSymbol!.replace(/USDT$/, '') + '-USDT', tfKey)).candles;
+          ? await fetchFxKlines(env, tfKey, 1000) // v4.0.1: بک‌تست به ۱۰۰۰ کندل نیاز دارد (warmup 220 + پنجرهٔ ارزیابی)
+          : (await fetchKlinesChain(binanceSymbol!, binanceSymbol!.replace(/USDT$/, '') + '-USDT', tfKey, 1000)).candles;
         const assetCfg = { id: symbol, decimals: 5 } as unknown as Parameters<typeof runWalkForwardBacktest>[0];
         const result = runWalkForwardBacktest(assetCfg, candles, {
           lookback: Math.min(300, Math.max(40, Number(body.lookback ?? 110))),

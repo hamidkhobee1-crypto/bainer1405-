@@ -1,7 +1,7 @@
 /**
- * نسخهٔ جاری SPA — v4.0.0 (Quant Oracle 4)
+ * نسخهٔ جاری SPA — v4.0.1 (رفع سیم‌کشی backtest: fetch تا ۱۰۰۰ کندل فقط برای مسیر backtest)
  * قرارداد: این مقدار باید با `version` در deploy/worker.ts یکی باشد.
  * App.tsx هر ۳ دقیقه /api/health را چک می‌کند؛ اگر نسخهٔ سرور جلوتر بود،
  * بنر «بارگذاری مجدد» نمایش داده می‌شود (تب‌های کهنه هرگز ویژگی‌های تازه را نمی‌بیندند).
  */
-export const APP_VERSION = '4.0.0';
+export const APP_VERSION = '4.0.1';
